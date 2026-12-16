@@ -4,6 +4,10 @@ Todos los cambios relevantes del proyecto. El formato sigue [Keep a Changelog](h
 
 ## [Sin publicar]
 
+### Cambiado
+
+- El generador ya no repite el mismo horario con grupos distintos: cada opción es una semana diferente e indica qué otros grupos se dictan a las mismas horas. También es más rápido cuando las asignaturas tienen muchos grupos.
+
 ### Corregido
 
 - Las asignaturas que el SIA divide en actividades (taller, magistral, laboratorio), como las Físicas, muestran cada grupo una sola vez y con todas sus clases. Antes, cada actividad aparecía como un grupo distinto y el horario, el generador y las exportaciones solo incluían una parte. Se corrige también en las asignaturas que ya tienes guardadas: revisa tus horarios, porque pueden aparecer choques que antes no se veían, y vuelve a exportarlos si los tienes en un calendario.

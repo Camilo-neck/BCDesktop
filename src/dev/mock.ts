@@ -58,6 +58,17 @@ function graphWith(withHistory: boolean): CurriculumGraph {
   return g;
 }
 
+const weekKey = (g: Course["groups"][number]) => g.sessions.map((s) => `${s.day}${s.start}-${s.end}`).join();
+
+/** Groups of the same courses that meet at the same times as the chosen ones. */
+function alternativesOf(courses: Course[], selections: Selection[]): Selection[] {
+  return selections.flatMap(({ courseCode, groupId }) => {
+    const groups = courses.find((c) => c.code === courseCode)!.groups;
+    const week = weekKey(groups.find((g) => g.id === groupId)!);
+    return groups.filter((g) => g.id !== groupId && weekKey(g) === week).map((g) => ({ courseCode, groupId: g.id }));
+  });
+}
+
 function naiveGenerate(req: GenerateRequest): GenerateResult {
   const out: Selection[][] = [];
   const rec = (i: number, picked: { code: string; group: Course["groups"][number] }[]) => {
@@ -73,6 +84,7 @@ function naiveGenerate(req: GenerateRequest): GenerateResult {
     schedules: out.map((selections, i) => ({
       selections,
       omitted: [],
+      alternatives: alternativesOf(req.courses, selections),
       score: i,
       metrics: { gapMinutes: 60 * (i % 3), days: 4 + (i % 2), credits: 16, earliest: 7 * 60, latest: 18 * 60, favorites: 0, minSpots: 12 },
     })),

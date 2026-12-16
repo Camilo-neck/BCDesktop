@@ -4,7 +4,8 @@
 //! into memory and checks collisions by comparing hour strings pairwise inside
 //! each constraint call. Here:
 //!
-//! 1. every candidate group is reduced once to a [`WeekMask`];
+//! 1. every candidate group is reduced once to a [`WeekMask`], and groups of a course with the
+//!    same week count as one;
 //! 2. courses are ordered by how few candidates they have (fail-first);
 //! 3. a depth-first search keeps the running union mask, so a collision test is
 //!    one bitset intersection, and prunes on credits;
