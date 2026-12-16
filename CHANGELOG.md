@@ -6,7 +6,7 @@ Todos los cambios relevantes del proyecto. El formato sigue [Keep a Changelog](h
 
 ### Corregido
 
-- «Deshacer», en el aviso que aparece al aplicar una opción del generador, ya no revierte los cambios hechos después, y «Rehacer» vuelve a aplicar la opción.
+- «Deshacer», en el aviso que aparece al aplicar una opción del generador, conserva los bloques personales y el nombre del horario que cambiaste después, y «Rehacer» vuelve a aplicar la opción.
 
 ## [0.2.1] - 2026-10-16
 
