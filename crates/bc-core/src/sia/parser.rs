@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::model::{
-    join_activities, Condition, Course, CoursePrereqs, CourseSource, CourseSummary, Day, Group,
+    join_group_parts, Condition, Course, CoursePrereqs, CourseSource, CourseSummary, Day, Group,
     PrereqRef, Session, Typology,
 };
 use crate::text::{code_in_parens, collapse_ws, parse_hhmm, strip_code};
@@ -307,7 +307,7 @@ pub fn parse_course_detail(html: &str, fetched_at: DateTime<Utc>) -> Result<Cour
         name: header.name,
         credits: header.credits,
         typology: header.typology,
-        groups: join_activities(groups),
+        groups: join_group_parts(groups),
         fetched_at,
         source: CourseSource::Sia,
         career: None,
@@ -486,6 +486,12 @@ mod tests {
         );
         assert_eq!(g1.faculty, "FACULTAD DE CIENCIAS");
         assert_eq!(g1.spots, Some(4));
+        // The laboratory of group 6 is published twice, once per half of the semester.
+        let g6 = course.group("6").unwrap();
+        let days: Vec<_> = g6.sessions.iter().map(|s| s.day).collect();
+        assert_eq!(days, [Day::Mon, Day::Wed, Day::Fri]);
+        assert_eq!(g6.starts_on, NaiveDate::from_ymd_opt(2026, 8, 24));
+        assert_eq!(g6.ends_on, NaiveDate::from_ymd_opt(2026, 12, 17));
     }
 
     #[test]

@@ -141,10 +141,14 @@ impl Group {
     }
 }
 
-/// Join the entries that share an id, in order of first appearance. The SIA lists a course by
-/// activity (workshop, lecture, laboratory) and repeats every group under each one, with only
-/// that activity's classes.
-pub fn join_activities(groups: Vec<Group>) -> Vec<Group> {
+/// Separates the rooms of a class that changes room during the semester.
+const ROOM_SEPARATOR: &str = " / ";
+
+/// Undo how the SIA splits a group. It lists a course by activity (workshop, lecture,
+/// laboratory) and repeats every group under each one, with only that activity's classes; and
+/// when the semester is published in two periods, it repeats the class in each. The result has
+/// one entry per group id, in order of first appearance, and one session per weekly class.
+pub fn join_group_parts(groups: Vec<Group>) -> Vec<Group> {
     let mut joined: Vec<Group> = Vec::with_capacity(groups.len());
     for part in groups {
         match joined.iter_mut().find(|g| g.id == part.id) {
@@ -152,7 +156,33 @@ pub fn join_activities(groups: Vec<Group>) -> Vec<Group> {
             None => joined.push(part),
         }
     }
+    for group in &mut joined {
+        group.sessions = join_repeated_classes(std::mem::take(&mut group.sessions));
+    }
     joined
+}
+
+/// Keep one session per day and time, with every room it is held in.
+fn join_repeated_classes(sessions: Vec<Session>) -> Vec<Session> {
+    let mut joined: Vec<Session> = Vec::with_capacity(sessions.len());
+    for session in sessions {
+        let time = (session.day, session.start, session.end);
+        match joined.iter_mut().find(|s| (s.day, s.start, s.end) == time) {
+            Some(class) => add_room(&mut class.room, &session.room),
+            None => joined.push(session),
+        }
+    }
+    joined
+}
+
+fn add_room(rooms: &mut String, room: &str) {
+    if room.is_empty() || rooms.split(ROOM_SEPARATOR).any(|known| known == room) {
+        return;
+    }
+    if !rooms.is_empty() {
+        rooms.push_str(ROOM_SEPARATOR);
+    }
+    rooms.push_str(room);
 }
 
 impl Group {
@@ -423,7 +453,7 @@ mod tests {
         lab.professors = vec!["Ana".into(), "Luis".into()];
         lab.faculty = "FACULTAD DE CIENCIAS".into();
         lab.starts_on = NaiveDate::from_ymd_opt(2026, 8, 24);
-        let groups = join_activities(vec![
+        let groups = join_group_parts(vec![
             activity("1", Day::Thu, Some(5)),
             activity("2", Day::Tue, None),
             lab,
@@ -440,13 +470,47 @@ mod tests {
         assert_eq!(groups[1], activity("2", Day::Tue, None));
     }
 
+    fn rooms_of_repeated_class(rooms: &[&str]) -> Vec<String> {
+        let mut group = activity("1", Day::Tue, None);
+        let class = group.sessions[0].clone();
+        group.sessions = rooms
+            .iter()
+            .map(|room| Session {
+                room: (*room).into(),
+                ..class.clone()
+            })
+            .collect();
+        let joined = join_group_parts(vec![group]);
+        joined[0].sessions.iter().map(|s| s.room.clone()).collect()
+    }
+
     #[test]
-    fn joining_activities_twice_changes_nothing() {
-        let once = join_activities(vec![
+    fn a_class_repeated_per_period_appears_once() {
+        assert_eq!(rooms_of_repeated_class(&["Lab", "Lab"]), ["Lab"]);
+        assert_eq!(rooms_of_repeated_class(&["Lab", ""]), ["Lab"]);
+        assert_eq!(rooms_of_repeated_class(&["", "Lab"]), ["Lab"]);
+        assert_eq!(
+            rooms_of_repeated_class(&["Lab", "Aula", "Lab"]),
+            ["Lab / Aula"]
+        );
+    }
+
+    #[test]
+    fn classes_at_different_times_are_kept_apart() {
+        let mut group = activity("1", Day::Tue, None);
+        let mut longer = group.sessions[0].clone();
+        longer.end += 60;
+        group.sessions.push(longer);
+        assert_eq!(join_group_parts(vec![group.clone()]), [group]);
+    }
+
+    #[test]
+    fn joining_parts_twice_changes_nothing() {
+        let once = join_group_parts(vec![
             activity("1", Day::Thu, Some(5)),
             activity("1", Day::Mon, None),
         ]);
-        assert_eq!(join_activities(once.clone()), once);
+        assert_eq!(join_group_parts(once.clone()), once);
     }
 
     #[test]

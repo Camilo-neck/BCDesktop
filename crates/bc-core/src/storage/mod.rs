@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::academic::AcademicHistory;
 use crate::error::Result;
-use crate::model::{join_activities, Course, CoursePrereqs, CourseSource};
+use crate::model::{join_group_parts, Course, CoursePrereqs, CourseSource};
 use crate::scheduler::{Schedule, Selection};
 
 const MIGRATIONS: &[&str] = &[
@@ -86,12 +86,12 @@ fn parse_time(s: &str) -> DateTime<Utc> {
         .unwrap_or_else(|_| Utc::now())
 }
 
-/// Read a stored course. Those saved up to v0.2.1 still have each activity of a group as a group
-/// of its own. Courses typed by the student are left as they wrote them.
+/// Read a stored course. Those saved up to v0.2.1 still have their groups split as the SIA
+/// publishes them. Courses typed by the student are left as they wrote them.
 fn parse_course(data: &str) -> Result<Course> {
     let mut course: Course = serde_json::from_str(data)?;
     if course.source == CourseSource::Sia {
-        course.groups = join_activities(course.groups);
+        course.groups = join_group_parts(course.groups);
     }
     Ok(course)
 }
@@ -527,16 +527,16 @@ mod tests {
 
     #[test]
     fn courses_saved_with_split_groups_are_joined_when_read() {
-        let part = |room: &str| -> Group {
+        let part = |day: &str| -> Group {
             serde_json::from_value(serde_json::json!({
                 "id": "1",
                 "label": "(1) Grupo 1",
-                "sessions": [{ "day": "MON", "start": 420, "end": 540, "room": room }],
+                "sessions": [{ "day": day, "start": 420, "end": 540, "room": "" }],
             }))
             .unwrap()
         };
         let mut sia = course("A");
-        sia.groups = vec![part("Salón"), part("Laboratorio")];
+        sia.groups = vec![part("MON"), part("WED")];
         let mut manual = sia.clone();
         manual.code = "B".into();
         manual.source = CourseSource::Manual;
