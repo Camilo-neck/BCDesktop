@@ -188,7 +188,7 @@ function CourseItem({
   const groups = useMemo(() => {
     const q = normalizeText(filter.trim());
     const all = item.byActivity ? item.activities : course.groups;
-    const list = q ? all.filter((g) => normalizeText(`${g.id} ${g.label} ${g.professors.join(" ")}`).includes(q)) : all;
+    const list = q ? all.filter((g) => normalizeText(`${groupTag(g.id)} ${g.label} ${g.professors.join(" ")}`).includes(q)) : all;
     const fav = (g: Group) => editor.index.favorites.has(selKey({ courseCode: course.code, groupId: g.id }));
     return [...list].sort((a, b) => Number(fav(b)) - Number(fav(a)));
   }, [item, course, filter, editor.index.favorites]);
@@ -290,19 +290,22 @@ function CourseItem({
               )}
               {!item.byActivity && groups.map((g) => <WholeGroupRow key={g.id} courseCode={course.code} group={g} selected={selectedGroup === g.id} />)}
               {item.byActivity &&
-                activityNames(item).map((name) => (
-                  <Fragment key={name}>
-                    <h3 className="px-2.5 pt-2 text-xs font-semibold text-on-surface-variant">
-                      {name}
-                      {missing.includes(name) && <span className="font-normal text-warning"> · falta elegir</span>}
-                    </h3>
-                    {groups
-                      .filter((g) => g.activity === name)
-                      .map((g) => (
-                        <ActivityRow key={g.id} item={item} activity={g} selectedGroup={selectedGroup} />
-                      ))}
-                  </Fragment>
-                ))}
+                activityNames(item)
+                  // The filter may leave an activity without groups.
+                  .filter((name) => groups.some((g) => g.activity === name))
+                  .map((name) => (
+                    <Fragment key={name}>
+                      <h3 className="px-2.5 pt-2 text-xs font-semibold text-on-surface-variant">
+                        {name}
+                        {missing.includes(name) && <span className="font-normal text-warning"> · falta elegir</span>}
+                      </h3>
+                      {groups
+                        .filter((g) => g.activity === name)
+                        .map((g) => (
+                          <ActivityRow key={g.id} item={item} activity={g} selectedGroup={selectedGroup} />
+                        ))}
+                    </Fragment>
+                  ))}
             </div>
           </motion.div>
         )}
