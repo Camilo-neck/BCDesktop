@@ -173,17 +173,20 @@ export function useScheduleEditor() {
 
   const rename = useCallback((name: string) => activeId && commit(activeId, { name }, false), [activeId, commit]);
 
+  // Like «Reemplazar», «Deshacer» can run from a toast after other edits: both read the schedule as it is then.
   const undo = useCallback(() => {
-    if (!active) return;
-    const prev = popUndo(active.id, active.selections);
-    if (prev) mutate({ ...active, selections: prev });
-  }, [active, popUndo, mutate]);
+    const current = activeId ? currentSchedule(activeId) : undefined;
+    if (!current) return;
+    const prev = popUndo(current.id, current.selections);
+    if (prev) mutate({ ...current, selections: prev });
+  }, [activeId, currentSchedule, popUndo, mutate]);
 
   const redo = useCallback(() => {
-    if (!active) return;
-    const next = popRedo(active.id, active.selections);
-    if (next) mutate({ ...active, selections: next });
-  }, [active, popRedo, mutate]);
+    const current = activeId ? currentSchedule(activeId) : undefined;
+    if (!current) return;
+    const next = popRedo(current.id, current.selections);
+    if (next) mutate({ ...current, selections: next });
+  }, [activeId, currentSchedule, popRedo, mutate]);
 
   const setActive = useCallback((id: string) => setSetting("activeScheduleId", id), [setSetting]);
 

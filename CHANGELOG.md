@@ -4,13 +4,16 @@ Todos los cambios relevantes del proyecto. El formato sigue [Keep a Changelog](h
 
 ## [Sin publicar]
 
+### Corregido
+
+- «Deshacer», en el aviso que aparece al aplicar una opción del generador, conserva los bloques personales y el nombre del horario que cambiaste después, y «Rehacer» vuelve a aplicar la opción.
+
 ## [0.2.1] - 2026-10-16
 
 ### Corregido
 
 - «Reemplazar», en el aviso de choque de horario, ya no deshace los cambios hechos mientras el aviso estaba abierto (por ejemplo, un bloque personal agregado) y quita también lo que choque en ese momento.
 - En el plan de estudios, elegir en «Otro plan» uno que ya descargaste lo abre al instante en lugar de descargarlo de nuevo. Para traer sus cambios del SIA sigue estando «Actualizar», que ahora muestra que está trabajando y no se puede pulsar dos veces.
-
 
 ## [0.2.0] - 2026-10-16
 
