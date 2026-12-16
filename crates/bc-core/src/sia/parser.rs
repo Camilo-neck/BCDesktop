@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::model::{
-    join_group_parts, Condition, Course, CoursePrereqs, CourseSource, CourseSummary, Day, Group,
-    PrereqRef, Session, Typology,
+    Condition, Course, CoursePrereqs, CourseSource, CourseSummary, Day, Group, PrereqRef, Session,
+    Typology,
 };
 use crate::text::{code_in_parens, collapse_ws, parse_hhmm, strip_code};
 
@@ -29,6 +29,8 @@ selector!(H2, "h2");
 selector!(CREDITS, "span.detass-creditos");
 selector!(TYPOLOGY, "span.detass-tipologia");
 selector!(SECTIONS, "span.borde.salto");
+// Activity headings ("CLASE TALLER (1000017-B)") and the group sections that follow each one.
+selector!(HEADINGS_AND_SECTIONS, "h3, span.borde.salto");
 selector!(GROUP_TITLE, "h2.af_showDetailHeader_title-text0");
 selector!(FIELD_ROWS, "div.margin-t > div");
 selector!(STRONG, "span.strong");
@@ -211,13 +213,27 @@ fn parse_date(s: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(s, "%d/%m/%Y").ok()
 }
 
-fn parse_group(section: ElementRef, label: String) -> Group {
+/// "CLASE TALLER (1000017-B )" -> "Taller".
+fn activity_name(heading: &str) -> String {
+    let name = strip_code(heading).trim_start_matches("CLASE ");
+    // The SIA writes activities in capitals and without accents.
+    if name == "TEORICA" {
+        return "Teórica".to_owned();
+    }
+    let mut chars = name.chars();
+    chars.next().map_or(String::new(), |first| {
+        first.to_string() + &chars.as_str().to_lowercase()
+    })
+}
+
+fn parse_group(section: ElementRef, label: String, activity: String) -> Group {
     let id = code_in_parens(&format!("{})", label.split(')').next().unwrap_or("")))
         .map(str::to_owned)
         .unwrap_or_else(|| label.clone());
     let mut group = Group {
         id,
         label,
+        activity,
         professors: Vec::new(),
         faculty: String::new(),
         sessions: Vec::new(),
@@ -292,22 +308,31 @@ fn parse_group(section: ElementRef, label: String) -> Group {
     group
 }
 
-/// Full course page: header plus every group with its sessions.
+/// Full course page: header plus every group with its sessions. A group appears once per
+/// activity, as the SIA lists it; the library joins them when it is read.
 pub fn parse_course_detail(html: &str, fetched_at: DateTime<Utc>) -> Result<Course> {
     let doc = Html::parse_fragment(html);
     let header = parse_header(&doc)?;
-    let groups = doc
-        .select(&SECTIONS)
-        .filter(|s| !s.value().classes().any(|c| c == "ficha-docente"))
-        .filter_map(|s| s.select(&GROUP_TITLE).next().map(|t| (s, text_of(t))))
-        .map(|(s, label)| parse_group(s, label))
-        .collect();
+    let mut activity = String::new();
+    let mut groups = Vec::new();
+    for element in doc.select(&HEADINGS_AND_SECTIONS) {
+        if element.value().name() == "h3" {
+            activity = activity_name(&text_of(element));
+            continue;
+        }
+        if element.value().classes().any(|c| c == "ficha-docente") {
+            continue;
+        }
+        if let Some(title) = element.select(&GROUP_TITLE).next() {
+            groups.push(parse_group(element, text_of(title), activity.clone()));
+        }
+    }
     Ok(Course {
         code: header.code,
         name: header.name,
         credits: header.credits,
         typology: header.typology,
-        groups: join_group_parts(groups),
+        groups,
         fetched_at,
         source: CourseSource::Sia,
         career: None,
@@ -372,6 +397,7 @@ pub fn parse_course_prereqs(html: &str) -> Result<CoursePrereqs> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{join_group_parts, split_by_activity};
 
     fn fixture(name: &str) -> String {
         std::fs::read_to_string(format!(
@@ -443,6 +469,7 @@ mod tests {
         let g1 = &course.groups[0];
         assert_eq!(g1.id, "1");
         assert_eq!(g1.label, "(1) Grupo 1 - BIOLOGIA");
+        assert_eq!(g1.activity, "Teórica");
         assert_eq!(g1.professors.len(), 3);
         assert_eq!(g1.professors[0], "Swanni Tatiana Alvarado Romero");
         assert_eq!(g1.faculty, "FACULTAD DE CIENCIAS");
@@ -461,10 +488,24 @@ mod tests {
     }
 
     #[test]
-    fn joins_the_activities_of_each_group() {
-        let course = parse_course_detail(&fixture("course_activities.html"), Utc::now()).unwrap();
+    fn reads_the_activities_of_each_group() {
+        let mut course =
+            parse_course_detail(&fixture("course_activities.html"), Utc::now()).unwrap();
         assert_eq!(course.code, "1000017-B");
-        // The page lists 16 groups three times: workshop, lecture and laboratory.
+        // The page lists 16 groups three times, once per activity.
+        let activities = split_by_activity(&course.groups);
+        assert_eq!(activities.len(), 48);
+        let first_of_each: Vec<_> = activities
+            .iter()
+            .step_by(16)
+            .map(|g| g.id.as_str())
+            .collect();
+        assert_eq!(
+            first_of_each,
+            ["1 · Taller", "1 · Magistral", "1 · Laboratorio"]
+        );
+
+        course.groups = join_group_parts(course.groups);
         assert_eq!(course.groups.len(), 16);
         let g1 = course.group("1").unwrap();
         let times: Vec<_> = g1

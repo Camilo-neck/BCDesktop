@@ -619,6 +619,7 @@ mod tests {
         Group {
             id: id.into(),
             label: format!("({id}) Grupo {id}"),
+            activity: String::new(),
             professors: vec![],
             faculty: String::new(),
             sessions: sessions

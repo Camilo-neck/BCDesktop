@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   BookPlus,
@@ -20,13 +20,15 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Badge, EmptyState, Input, SpotsBadge, TypologyBadge } from "@/components/ui/misc";
 import { Confirm, Menu, MenuContent, MenuItem, MenuTrigger, Popover, PopoverContent, PopoverTrigger, Tooltip } from "@/components/ui/primitives";
+import { activityNames, chosenActivities, missingActivities, toggleActivity } from "@/lib/activities";
 import { api, errorMessage } from "@/lib/api";
 import { selKey, useLibraryActions, useScheduleEditor } from "@/lib/data";
 import { PALETTE } from "@/lib/palette";
 import { useUi } from "@/lib/store";
 import type { Group, LibraryCourse } from "@/lib/types";
-import { ageInDays, cn, groupSchedule, groupTag, normalizeText, professorLine, relativeTime } from "@/lib/utils";
+import { ageInDays, cn, groupsCollide, groupSchedule, groupTag, normalizeText, professorLine, relativeTime } from "@/lib/utils";
 import { useQueryClient } from "@tanstack/react-query";
+import { ActivityOption } from "./ActivityOption";
 
 export function LibraryPanel({ onManual }: { onManual: (code?: string) => void }) {
   const editor = useScheduleEditor();
@@ -181,12 +183,15 @@ function CourseItem({
   const old = course.source === "sia" && ageInDays(course.fetchedAt) > 1;
   const spots = course.groups.reduce((a, g) => a + (g.spots ?? 0), 0);
 
+  const missing = selectedGroup ? missingActivities(item, selectedGroup) : [];
+
   const groups = useMemo(() => {
     const q = normalizeText(filter.trim());
-    const list = q ? course.groups.filter((g) => normalizeText(`${g.id} ${g.label} ${g.professors.join(" ")}`).includes(q)) : course.groups;
+    const all = item.byActivity ? item.activities : course.groups;
+    const list = q ? all.filter((g) => normalizeText(`${g.id} ${g.label} ${g.professors.join(" ")}`).includes(q)) : all;
     const fav = (g: Group) => editor.index.favorites.has(selKey({ courseCode: course.code, groupId: g.id }));
     return [...list].sort((a, b) => Number(fav(b)) - Number(fav(a)));
-  }, [course, filter, editor.index.favorites]);
+  }, [item, course, filter, editor.index.favorites]);
 
   return (
     <div id={`course-${course.code}`} ref={ref} className="mb-1">
@@ -205,6 +210,13 @@ function CourseItem({
               <Tooltip content={`${groupTag(selectedGroup)} en el horario`}>
                 <Badge className="bg-primary/10 text-primary">
                   <Check /> {groupTag(selectedGroup)}
+                </Badge>
+              </Tooltip>
+            )}
+            {missing.length > 0 && (
+              <Tooltip content={`Falta elegir: ${missing.join(", ")}`}>
+                <Badge className="bg-warning/15 text-warning">
+                  <TriangleAlert /> Incompleta
                 </Badge>
               </Tooltip>
             )}
@@ -269,15 +281,28 @@ function CourseItem({
                 </Tooltip>
               </div>
             </div>
+            {item.activities.length > 0 && <ActivityOption item={item} />}
             <div className="flex flex-col gap-1 px-1 pb-2">
               {groups.length === 0 && (
                 <p className="px-3 py-3 text-xs text-on-surface-variant">
                   {course.groups.length === 0 ? "El SIA no publica grupos para esta asignatura este semestre." : "Ningún grupo coincide."}
                 </p>
               )}
-              {groups.map((g) => (
-                <GroupRow key={g.id} courseCode={course.code} group={g} selected={selectedGroup === g.id} />
-              ))}
+              {!item.byActivity && groups.map((g) => <WholeGroupRow key={g.id} courseCode={course.code} group={g} selected={selectedGroup === g.id} />)}
+              {item.byActivity &&
+                activityNames(item).map((name) => (
+                  <Fragment key={name}>
+                    <h3 className="px-2.5 pt-2 text-xs font-semibold text-on-surface-variant">
+                      {name}
+                      {missing.includes(name) && <span className="font-normal text-warning"> · falta elegir</span>}
+                    </h3>
+                    {groups
+                      .filter((g) => g.activity === name)
+                      .map((g) => (
+                        <ActivityRow key={g.id} item={item} activity={g} selectedGroup={selectedGroup} />
+                      ))}
+                  </Fragment>
+                ))}
             </div>
           </motion.div>
         )}
@@ -296,20 +321,81 @@ function CourseItem({
   );
 }
 
-function GroupRow({ courseCode, group, selected }: { courseCode: string; group: Group; selected: boolean }) {
+function WholeGroupRow({ courseCode, group, selected }: { courseCode: string; group: Group; selected: boolean }) {
   const editor = useScheduleEditor();
   const actions = useLibraryActions();
-  const setPreview = useUi((s) => s.setPreview);
-  const setGroupDetail = useUi((s) => s.setGroupDetail);
   const sel = { courseCode, groupId: group.id };
   const fav = editor.index.favorites.has(selKey(sel));
-  const clashes = selected ? [] : editor.conflictsWith(courseCode, group);
+  return (
+    <GroupRow
+      courseCode={courseCode}
+      group={group}
+      selected={selected}
+      previewId={group.id}
+      onSelect={() => editor.selectGroup(courseCode, group.id)}
+      action={
+        <Tooltip content={fav ? "Quitar de favoritos" : "Favorito: el generador lo prefiere"}>
+          <button
+            onClick={() => actions.toggleFavorite(sel)}
+            className={cn("rounded-md p-1 transition hover:bg-on-surface/5", fav ? "text-error" : "text-on-surface-variant/50 group-hover/row:text-on-surface-variant")}
+            aria-label="Favorito"
+          >
+            <Heart className={cn("size-3.5", fav && "fill-current")} />
+          </button>
+        </Tooltip>
+      }
+    />
+  );
+}
+
+/** One activity of a group. It has no favorite button: the generator only combines whole groups. */
+function ActivityRow({ item, activity, selectedGroup }: { item: LibraryCourse; activity: Group; selectedGroup?: string }) {
+  const editor = useScheduleEditor();
+  const { code } = item.course;
+  const chosen = chosenActivities(item, selectedGroup);
+  const selected = chosen.some((a) => a.id === activity.id);
+  return (
+    <GroupRow
+      courseCode={code}
+      group={activity}
+      selected={selected}
+      // Preview the whole choice, so the activities already chosen stay on the grid.
+      previewId={toggleActivity(item, selectedGroup, activity) ?? activity.id}
+      siblingClashes={chosen.filter((a) => a.activity !== activity.activity && groupsCollide(a, activity)).map((a) => a.activity)}
+      onSelect={() => editor.selectActivity(code, activity)}
+    />
+  );
+}
+
+function GroupRow({
+  courseCode,
+  group,
+  selected,
+  previewId,
+  siblingClashes = [],
+  onSelect,
+  action,
+}: {
+  courseCode: string;
+  group: Group;
+  selected: boolean;
+  /** Group id to draw on the grid while hovering. */
+  previewId: string;
+  /** Other chosen activities of the same course that meet at the same time. */
+  siblingClashes?: string[];
+  onSelect: () => void;
+  action?: ReactNode;
+}) {
+  const editor = useScheduleEditor();
+  const setPreview = useUi((s) => s.setPreview);
+  const setGroupDetail = useUi((s) => s.setGroupDetail);
+  const clashes = selected ? [] : [...editor.conflictsWith(courseCode, group).map((c) => c.course.name), ...siblingClashes];
   const blocked = selected ? [] : editor.blockConflicts(group);
   const noSessions = group.sessions.length === 0;
 
   return (
     <div
-      onMouseEnter={() => !selected && !noSessions && setPreview([sel])}
+      onMouseEnter={() => !selected && !noSessions && setPreview([{ courseCode, groupId: previewId }])}
       onMouseLeave={() => setPreview(null)}
       className={cn(
         "group/row relative flex items-start gap-2.5 rounded-xl border px-2.5 py-2 transition",
@@ -317,7 +403,7 @@ function GroupRow({ courseCode, group, selected }: { courseCode: string; group: 
       )}
     >
       <button
-        onClick={() => editor.selectGroup(courseCode, group.id)}
+        onClick={onSelect}
         className={cn(
           "mt-0.5 grid size-[18px] shrink-0 place-items-center rounded-full border-2 transition",
           selected ? "border-primary bg-primary text-primary-on" : "border-outline hover:border-primary",
@@ -327,12 +413,12 @@ function GroupRow({ courseCode, group, selected }: { courseCode: string; group: 
       >
         {selected && <Check className="size-3" strokeWidth={3} />}
       </button>
-      <button className="min-w-0 flex-1 text-left" onClick={() => editor.selectGroup(courseCode, group.id)}>
+      <button className="min-w-0 flex-1 text-left" onClick={onSelect}>
         <div className="flex items-center gap-1.5">
           <span className="text-[13px] font-semibold">{groupTag(group.id)}</span>
           <SpotsBadge spots={group.spots} />
           {clashes.length > 0 && (
-            <Tooltip content={`Choca con ${clashes.map((c) => c.course.name).join(", ")}`}>
+            <Tooltip content={`Choca con ${clashes.join(", ")}`}>
               <Badge className="bg-error/10 text-error">
                 <TriangleAlert /> Choque
               </Badge>
@@ -350,18 +436,10 @@ function GroupRow({ courseCode, group, selected }: { courseCode: string; group: 
         <div className="tabular mt-0.5 text-[11.5px] text-on-surface-variant/90">{groupSchedule(group)}</div>
       </button>
       <div className="flex flex-col items-center gap-0.5">
-        <Tooltip content={fav ? "Quitar de favoritos" : "Favorito: el generador lo prefiere"}>
-          <button
-            onClick={() => actions.toggleFavorite(sel)}
-            className={cn("rounded-md p-1 transition hover:bg-on-surface/5", fav ? "text-error" : "text-on-surface-variant/50 group-hover/row:text-on-surface-variant")}
-            aria-label="Favorito"
-          >
-            <Heart className={cn("size-3.5", fav && "fill-current")} />
-          </button>
-        </Tooltip>
+        {action}
         <Tooltip content="Detalles del grupo">
           <button
-            onClick={() => setGroupDetail(sel)}
+            onClick={() => setGroupDetail({ courseCode, groupId: group.id })}
             className="rounded-md p-1 text-on-surface-variant/50 transition hover:bg-on-surface/5 group-hover/row:text-on-surface-variant"
             aria-label="Detalles"
           >

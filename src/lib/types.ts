@@ -24,6 +24,8 @@ export interface Session {
 export interface Group {
   id: string;
   label: string;
+  /** Activity its classes belong to ("Taller"), or empty when they span several or it is unknown. */
+  activity: string;
   professors: string[];
   faculty: string;
   sessions: Session[];
@@ -66,6 +68,10 @@ export interface LibraryCourse {
   course: Course;
   color: string;
   addedAt: string;
+  /** The same groups, one entry per activity, when the activities can be chosen apart. */
+  activities: Group[];
+  /** The student chooses activity by activity instead of whole groups. */
+  byActivity: boolean;
 }
 
 export interface Selection {

@@ -1,12 +1,13 @@
 // In-browser stand-in for the Tauri commands, used only by `npm run dev` outside
 // Tauri (UI work, screenshots). Data comes from real SIA exports in ./fixtures,
 // produced by `cargo run -p bc-core --example dump_fixtures`.
+import activitiesFixture from "./fixtures/activities.json";
 import catalog from "./fixtures/catalog.json";
 import coursesFixture from "./fixtures/courses.json";
 import graphFixture from "./fixtures/graph.json";
 import historyFixture from "./fixtures/history.json";
 import { PALETTE } from "@/lib/palette";
-import type { AcademicHistory, Course, CurriculumGraph, GenerateRequest, GenerateResult, Library, Schedule, Selection } from "@/lib/types";
+import type { AcademicHistory, Course, CurriculumGraph, GenerateRequest, GenerateResult, Group, Library, Schedule, Selection } from "@/lib/types";
 import { groupsCollide } from "@/lib/utils";
 import { useUi } from "@/lib/store";
 import type { UpdateHandle } from "@/lib/updater";
@@ -16,8 +17,9 @@ const now = () => new Date().toISOString();
 const delay = (ms = 120) => new Promise((r) => setTimeout(r, ms));
 
 const courses = coursesFixture as unknown as Course[];
+const activities = activitiesFixture as unknown as Record<string, Group[]>;
 const library: Library = {
-  courses: courses.map((c, i) => ({ course: c, color: PALETTE[i % PALETTE.length], addedAt: now() })),
+  courses: courses.map((c, i) => ({ course: c, color: PALETTE[i % PALETTE.length], addedAt: now(), activities: activities[c.code] ?? [], byActivity: false })),
   favorites: [],
 };
 
@@ -101,7 +103,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   library_fetch: (a) => ({ updated: a.codes, failed: [] }),
   library_refresh: () => ({ updated: library.courses.map((c) => c.course.code), failed: [] }),
   library_save_manual: (a) => {
-    library.courses = [...library.courses.filter((c) => c.course.code !== a.course.code), { course: a.course, color: PALETTE[library.courses.length % PALETTE.length], addedAt: now() }];
+    library.courses = [...library.courses.filter((c) => c.course.code !== a.course.code), { course: a.course, color: PALETTE[library.courses.length % PALETTE.length], addedAt: now(), activities: [], byActivity: false }];
     return library;
   },
   library_remove: (a) => {
@@ -109,6 +111,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
     return library;
   },
   library_set_color: (a) => void library.courses.forEach((c) => c.course.code === a.code && (c.color = a.color)),
+  library_set_by_activity: (a) => void library.courses.forEach((c) => c.course.code === a.code && (c.byActivity = a.byActivity)),
   favorites_toggle: (a) => {
     const has = library.favorites.some((f) => f.courseCode === a.selection.courseCode && f.groupId === a.selection.groupId);
     library.favorites = has ? library.favorites.filter((f) => !(f.courseCode === a.selection.courseCode && f.groupId === a.selection.groupId)) : [...library.favorites, a.selection];

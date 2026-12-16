@@ -15,7 +15,9 @@ use serde_json::Value;
 
 use crate::academic::AcademicHistory;
 use crate::error::Result;
-use crate::model::{join_group_parts, Course, CoursePrereqs, CourseSource};
+use crate::model::{
+    join_choice, join_group_parts, split_by_activity, Course, CoursePrereqs, CourseSource, Group,
+};
 use crate::scheduler::{Schedule, Selection};
 
 const MIGRATIONS: &[&str] = &[
@@ -39,6 +41,8 @@ const MIGRATIONS: &[&str] = &[
     CREATE TABLE histories (id INTEGER PRIMARY KEY AUTOINCREMENT, raw TEXT NOT NULL, parsed TEXT NOT NULL, created_at TEXT NOT NULL);
     CREATE TABLE prereqs (career_key TEXT PRIMARY KEY, career_name TEXT NOT NULL, data TEXT NOT NULL, fetched_at TEXT NOT NULL);
     "#,
+    // v2: the student chooses the groups of this course activity by activity
+    "ALTER TABLE courses ADD COLUMN by_activity INTEGER NOT NULL DEFAULT 0",
 ];
 
 /// Colors assigned to new courses in order (same palette as the web app).
@@ -53,6 +57,20 @@ pub struct LibraryCourse {
     pub course: Course,
     pub color: String,
     pub added_at: DateTime<Utc>,
+    /// The same groups, one entry per activity, when the activities can be chosen apart.
+    pub activities: Vec<Group>,
+    /// The student chooses activity by activity instead of whole groups.
+    pub by_activity: bool,
+}
+
+impl LibraryCourse {
+    /// The group a selection names: one of the course, or the activities it lists.
+    pub fn group(&self, id: &str) -> Option<Group> {
+        self.course
+            .group(id)
+            .cloned()
+            .or_else(|| join_choice(id, &self.activities))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -86,14 +104,27 @@ fn parse_time(s: &str) -> DateTime<Utc> {
         .unwrap_or_else(|_| Utc::now())
 }
 
-/// Read a stored course. Those saved up to v0.2.1 still have their groups split as the SIA
-/// publishes them. Courses typed by the student are left as they wrote them.
-fn parse_course(data: &str) -> Result<Course> {
+/// Build a library entry from a stored course, whose groups are kept as the SIA splits them.
+/// Courses typed by the student are left as they wrote them.
+fn library_course(
+    data: &str,
+    color: String,
+    added_at: &str,
+    by_activity: bool,
+) -> Result<LibraryCourse> {
     let mut course: Course = serde_json::from_str(data)?;
+    let mut activities = Vec::new();
     if course.source == CourseSource::Sia {
+        activities = split_by_activity(&course.groups);
         course.groups = join_group_parts(course.groups);
     }
-    Ok(course)
+    Ok(LibraryCourse {
+        course,
+        color,
+        added_at: parse_time(added_at),
+        by_activity: by_activity && !activities.is_empty(),
+        activities,
+    })
 }
 
 impl Db {
@@ -196,39 +227,27 @@ impl Db {
     // -------------------------------------------------------------- courses
 
     pub fn library(&self) -> Result<Vec<LibraryCourse>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT data, color, added_at FROM courses ORDER BY added_at, code")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT data, color, added_at, by_activity FROM courses ORDER BY added_at, code",
+        )?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
+                r.get::<_, bool>(3)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (data, color, added) = row?;
-            out.push(LibraryCourse {
-                course: parse_course(&data)?,
-                color,
-                added_at: parse_time(&added),
-            });
+            let (data, color, added_at, by_activity) = row?;
+            out.push(library_course(&data, color, &added_at, by_activity)?);
         }
         Ok(out)
     }
 
-    pub fn library_course(&self, code: &str) -> Result<Option<Course>> {
-        let v: Option<String> = self
-            .conn
-            .query_row("SELECT data FROM courses WHERE code = ?1", [code], |r| {
-                r.get(0)
-            })
-            .optional()?;
-        v.map(|s| parse_course(&s)).transpose()
-    }
-
-    /// Insert or refresh courses, keeping the color of those already present.
+    /// Insert or refresh courses, keeping the color and the way of choosing groups of those
+    /// already present.
     pub fn upsert_courses(&mut self, courses: &[Course]) -> Result<()> {
         let tx = self.conn.transaction()?;
         let count: i64 = tx.query_row("SELECT COUNT(*) FROM courses", [], |r| r.get(0))?;
@@ -262,6 +281,14 @@ impl Db {
         self.conn.execute(
             "UPDATE courses SET color = ?2 WHERE code = ?1",
             params![code, color],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_by_activity(&self, code: &str, by_activity: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE courses SET by_activity = ?2 WHERE code = ?1",
+            params![code, by_activity],
         )?;
         Ok(())
     }
@@ -490,7 +517,7 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Group, Typology};
+    use crate::model::Typology;
 
     fn course(code: &str) -> Course {
         Course {
@@ -546,8 +573,57 @@ mod tests {
         let lib = db.library().unwrap();
         assert_eq!(lib[0].course.groups.len(), 1);
         assert_eq!(lib[0].course.groups[0].sessions.len(), 2);
-        assert_eq!(db.library_course("A").unwrap().unwrap(), lib[0].course);
+        assert!(lib[0].activities.is_empty());
         assert_eq!(lib[1].course.groups.len(), 2);
+    }
+
+    fn course_with_activities(code: &str) -> Course {
+        let mut c = course(code);
+        c.groups = serde_json::from_value(serde_json::json!([
+            { "id": "1", "label": "(1) Grupo 1", "activity": "Taller", "sessions": [] },
+            { "id": "1", "label": "(1) Grupo 1", "activity": "Laboratorio", "sessions": [] },
+        ]))
+        .unwrap();
+        c
+    }
+
+    #[test]
+    fn choosing_by_activity_is_kept_per_course_and_after_a_refresh() {
+        let mut db = Db::in_memory().unwrap();
+        let courses = [
+            course_with_activities("A"),
+            course_with_activities("B"),
+            course("C"),
+        ];
+        db.upsert_courses(&courses).unwrap();
+        // "C" has no activities to choose, so asking for it has no effect.
+        db.set_by_activity("A", true).unwrap();
+        db.set_by_activity("C", true).unwrap();
+        db.upsert_courses(&courses).unwrap();
+
+        let lib = db.library().unwrap();
+        let modes: Vec<_> = lib.iter().map(|l| l.by_activity).collect();
+        assert_eq!(modes, [true, false, false]);
+        assert_eq!(lib[0].course.groups.len(), 1);
+        assert_eq!(lib[0].activities.len(), 2);
+    }
+
+    #[test]
+    fn a_database_from_v1_keeps_its_courses() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        let data = serde_json::to_string(&course_with_activities("A")).unwrap();
+        conn.execute(
+            "INSERT INTO courses (code, data, color, added_at, updated_at) VALUES ('A', ?1, '#000000', ?2, ?2)",
+            params![data, now()],
+        )
+        .unwrap();
+
+        let lib = Db::init(conn).unwrap().library().unwrap();
+        assert_eq!(lib.len(), 1);
+        assert_eq!(lib[0].color, "#000000");
+        assert!(!lib[0].by_activity);
     }
 
     #[test]
