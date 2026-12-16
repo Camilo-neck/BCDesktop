@@ -116,6 +116,46 @@ pub struct Group {
 }
 
 impl Group {
+    /// Add the classes, professors and dates of `part`, another activity of this same group.
+    fn absorb(&mut self, part: Group) {
+        self.sessions.extend(part.sessions);
+        self.sessions.sort_by_key(|s| (s.day, s.start));
+        for professor in part.professors {
+            if !self.professors.contains(&professor) {
+                self.professors.push(professor);
+            }
+        }
+        for (field, value) in [
+            (&mut self.faculty, part.faculty),
+            (&mut self.duration, part.duration),
+            (&mut self.shift, part.shift),
+        ] {
+            if field.is_empty() {
+                *field = value;
+            }
+        }
+        // A student enrolls in every activity at once, so the fullest one sets the limit.
+        self.spots = self.spots.into_iter().chain(part.spots).min();
+        self.starts_on = self.starts_on.into_iter().chain(part.starts_on).min();
+        self.ends_on = self.ends_on.into_iter().chain(part.ends_on).max();
+    }
+}
+
+/// Join the entries that share an id, in order of first appearance. The SIA lists a course by
+/// activity (workshop, lecture, laboratory) and repeats every group under each one, with only
+/// that activity's classes.
+pub fn join_activities(groups: Vec<Group>) -> Vec<Group> {
+    let mut joined: Vec<Group> = Vec::with_capacity(groups.len());
+    for part in groups {
+        match joined.iter_mut().find(|g| g.id == part.id) {
+            Some(group) => group.absorb(part),
+            None => joined.push(part),
+        }
+    }
+    joined
+}
+
+impl Group {
     pub fn professor_line(&self) -> String {
         if self.professors.is_empty() {
             "No informado".into()
@@ -355,6 +395,58 @@ mod tests {
             Typology::LibreEleccion
         );
         assert_eq!(Typology::parse("NIVELACIÓN"), Typology::Nivelacion);
+    }
+
+    fn activity(id: &str, day: Day, spots: Option<u32>) -> Group {
+        Group {
+            id: id.into(),
+            label: format!("({id}) Grupo {id}"),
+            professors: vec!["Ana".into()],
+            faculty: String::new(),
+            sessions: vec![Session {
+                day,
+                start: 420,
+                end: 540,
+                room: String::new(),
+            }],
+            duration: String::new(),
+            shift: String::new(),
+            spots,
+            starts_on: None,
+            ends_on: None,
+        }
+    }
+
+    #[test]
+    fn activities_of_a_group_become_one_group() {
+        let mut lab = activity("1", Day::Mon, Some(2));
+        lab.professors = vec!["Ana".into(), "Luis".into()];
+        lab.faculty = "FACULTAD DE CIENCIAS".into();
+        lab.starts_on = NaiveDate::from_ymd_opt(2026, 8, 24);
+        let groups = join_activities(vec![
+            activity("1", Day::Thu, Some(5)),
+            activity("2", Day::Tue, None),
+            lab,
+        ]);
+
+        let ids: Vec<_> = groups.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, ["1", "2"]);
+        let days: Vec<_> = groups[0].sessions.iter().map(|s| s.day).collect();
+        assert_eq!(days, [Day::Mon, Day::Thu]);
+        assert_eq!(groups[0].professors, ["Ana", "Luis"]);
+        assert_eq!(groups[0].faculty, "FACULTAD DE CIENCIAS");
+        assert_eq!(groups[0].spots, Some(2));
+        assert_eq!(groups[0].starts_on, NaiveDate::from_ymd_opt(2026, 8, 24));
+        assert_eq!(groups[1], activity("2", Day::Tue, None));
+    }
+
+    #[test]
+    fn joining_activities_twice_changes_nothing() {
+        let once = join_activities(vec![
+            activity("1", Day::Thu, Some(5)),
+            activity("1", Day::Mon, None),
+        ]);
+        assert_eq!(join_activities(once.clone()), once);
     }
 
     #[test]

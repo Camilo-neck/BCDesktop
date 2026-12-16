@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::model::{
-    Condition, Course, CoursePrereqs, CourseSource, CourseSummary, Day, Group, PrereqRef, Session,
-    Typology,
+    join_activities, Condition, Course, CoursePrereqs, CourseSource, CourseSummary, Day, Group,
+    PrereqRef, Session, Typology,
 };
 use crate::text::{code_in_parens, collapse_ws, parse_hhmm, strip_code};
 
@@ -307,7 +307,7 @@ pub fn parse_course_detail(html: &str, fetched_at: DateTime<Utc>) -> Result<Cour
         name: header.name,
         credits: header.credits,
         typology: header.typology,
-        groups,
+        groups: join_activities(groups),
         fetched_at,
         source: CourseSource::Sia,
         career: None,
@@ -458,6 +458,34 @@ mod tests {
             .starts_with("AUDITORIO LUIS EDUARDO MORA OSEJO"));
         assert_eq!(course.groups[1].id, "SUMA-02");
         assert!(course.available_spots() > 0);
+    }
+
+    #[test]
+    fn joins_the_activities_of_each_group() {
+        let course = parse_course_detail(&fixture("course_activities.html"), Utc::now()).unwrap();
+        assert_eq!(course.code, "1000017-B");
+        // The page lists 16 groups three times: workshop, lecture and laboratory.
+        assert_eq!(course.groups.len(), 16);
+        let g1 = course.group("1").unwrap();
+        let times: Vec<_> = g1
+            .sessions
+            .iter()
+            .map(|s| (s.day, s.start, s.end))
+            .collect();
+        assert_eq!(
+            times,
+            [
+                (Day::Mon, 420, 540),
+                (Day::Wed, 420, 540),
+                (Day::Thu, 420, 540)
+            ]
+        );
+        assert_eq!(
+            g1.professors,
+            ["Roberto Franco Peñaloza", "Eulises Alejandro Fonseca Parra"]
+        );
+        assert_eq!(g1.faculty, "FACULTAD DE CIENCIAS");
+        assert_eq!(g1.spots, Some(4));
     }
 
     #[test]

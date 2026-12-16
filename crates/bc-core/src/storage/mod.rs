@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::academic::AcademicHistory;
-use crate::error::{Error, Result};
-use crate::model::{Course, CoursePrereqs};
+use crate::error::Result;
+use crate::model::{join_activities, Course, CoursePrereqs, CourseSource};
 use crate::scheduler::{Schedule, Selection};
 
 const MIGRATIONS: &[&str] = &[
@@ -84,6 +84,16 @@ fn parse_time(s: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(s)
         .map(|d| d.with_timezone(&Utc))
         .unwrap_or_else(|_| Utc::now())
+}
+
+/// Read a stored course. Those saved up to v0.2.1 still have each activity of a group as a group
+/// of its own. Courses typed by the student are left as they wrote them.
+fn parse_course(data: &str) -> Result<Course> {
+    let mut course: Course = serde_json::from_str(data)?;
+    if course.source == CourseSource::Sia {
+        course.groups = join_activities(course.groups);
+    }
+    Ok(course)
 }
 
 impl Db {
@@ -200,7 +210,7 @@ impl Db {
         for row in rows {
             let (data, color, added) = row?;
             out.push(LibraryCourse {
-                course: serde_json::from_str(&data)?,
+                course: parse_course(&data)?,
                 color,
                 added_at: parse_time(&added),
             });
@@ -215,8 +225,7 @@ impl Db {
                 r.get(0)
             })
             .optional()?;
-        v.map(|s| serde_json::from_str(&s).map_err(Error::from))
-            .transpose()
+        v.map(|s| parse_course(&s)).transpose()
     }
 
     /// Insert or refresh courses, keeping the color of those already present.
@@ -481,7 +490,7 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{CourseSource, Typology};
+    use crate::model::{Group, Typology};
 
     fn course(code: &str) -> Course {
         Course {
@@ -514,6 +523,31 @@ mod tests {
         db.save_schedule(&s).unwrap();
         db.remove_course("A").unwrap();
         assert!(db.schedules().unwrap()[0].selections.is_empty());
+    }
+
+    #[test]
+    fn courses_saved_with_split_groups_are_joined_when_read() {
+        let part = |room: &str| -> Group {
+            serde_json::from_value(serde_json::json!({
+                "id": "1",
+                "label": "(1) Grupo 1",
+                "sessions": [{ "day": "MON", "start": 420, "end": 540, "room": room }],
+            }))
+            .unwrap()
+        };
+        let mut sia = course("A");
+        sia.groups = vec![part("Salón"), part("Laboratorio")];
+        let mut manual = sia.clone();
+        manual.code = "B".into();
+        manual.source = CourseSource::Manual;
+        let mut db = Db::in_memory().unwrap();
+        db.upsert_courses(&[sia, manual]).unwrap();
+
+        let lib = db.library().unwrap();
+        assert_eq!(lib[0].course.groups.len(), 1);
+        assert_eq!(lib[0].course.groups[0].sessions.len(), 2);
+        assert_eq!(db.library_course("A").unwrap().unwrap(), lib[0].course);
+        assert_eq!(lib[1].course.groups.len(), 2);
     }
 
     #[test]
