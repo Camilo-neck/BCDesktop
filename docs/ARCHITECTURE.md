@@ -48,13 +48,14 @@ El buscador público es una página Oracle ADF. Cada clic es un POST de formular
 
 Detalles a tener en cuenta:
 - El SIA entrega una página de "loopback" JavaScript a navegadores reales, así que el cliente se identifica como `BetterCampus-Desktop/<versión>`.
+- La página de una asignatura agrupa por actividad (taller, magistral, laboratorio) y repite cada grupo en todas, solo con las clases de esa actividad. Si publica el semestre en dos periodos, repite además la clase en cada uno. `model::join_group_parts` deja una entrada por grupo y una sesión por clase semanal, al leer la página y al leer la biblioteca guardada.
 - La sesión expira tras unos minutos sin uso. `SiaService` la reabre y reintenta una vez (macro `with_session!`).
 - La descarga de prerrequisitos de un plan completo usa hasta 3 sesiones en paralelo.
 - Todos los ids ADF están en `sia/constants.rs`.
 
 ### Generador
 
-1. Cada grupo candidato se reduce una vez a un `WeekMask`; dos grupos chocan si sus máscaras se intersectan.
+1. Cada grupo candidato se reduce una vez a un `WeekMask`; dos grupos chocan si sus máscaras se intersectan. Los grupos de una materia con la misma máscara cuentan como una sola opción: la representa el mejor según favoritos y cupos, y los demás salen en `alternatives`. Así cada resultado es un horario distinto.
 2. Los filtros (días, franja, bloques personales, cupos, excluidos) se aplican como una máscara de "prohibido". Los grupos fijados ignoran los filtros.
 3. Las materias se ordenan por cantidad de candidatos, de menor a mayor (fail-first).
 4. Búsqueda en profundidad con la unión de máscaras acumulada y dos podas:
