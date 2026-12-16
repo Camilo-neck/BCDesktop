@@ -86,10 +86,50 @@ fn parse_time(s: &str) -> DateTime<Utc> {
         .unwrap_or_else(|_| Utc::now())
 }
 
+/// Let only the user's account read the database and the files SQLite keeps next to it: they hold
+/// the academic history and, on systems without a keychain, the Google token.
+#[cfg(unix)]
+fn restrict_to_owner(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    const OWNER_ONLY: u32 = 0o600;
+    // SQLite gives its new files the permissions of the database, so it has to be private first.
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(OWNER_ONLY)
+        .open(path)?;
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        if Path::new(&file).exists() {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(OWNER_ONLY))?;
+        }
+    }
+    Ok(())
+}
+
+/// On Windows the app data folder already belongs to the user's account only.
+#[cfg(not(unix))]
+fn restrict_to_owner(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Delete every academic history but the last one loaded, the only one the app reads.
+fn keep_latest_history(conn: &Connection) -> Result<usize> {
+    Ok(conn.execute(
+        "DELETE FROM histories WHERE id < (SELECT MAX(id) FROM histories)",
+        [],
+    )?)
+}
+
 impl Db {
     pub fn open(path: &Path) -> Result<Db> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
+        }
+        // Some file systems have no permissions to set (a USB drive): the app still has to open.
+        if let Err(e) = restrict_to_owner(path) {
+            log::warn!("database permissions not restricted: {e}");
         }
         Self::init(Connection::open(path)?)
     }
@@ -108,7 +148,27 @@ impl Db {
                 i + 1
             ))?;
         }
-        Ok(Db { conn })
+        let db = Db { conn };
+        // Versions up to 0.2.1 kept every history ever loaded.
+        if keep_latest_history(&db.conn)? > 0 {
+            db.scrub_or_warn();
+        }
+        Ok(db)
+    }
+
+    /// Leave no trace of deleted rows in the files. SQLite only marks their pages as free: rebuild
+    /// the database without them, and empty the write-ahead log, which keeps its own copy.
+    fn scrub(&self) -> Result<()> {
+        self.conn
+            .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
+        Ok(())
+    }
+
+    /// `scrub` for when deleting is a side effect: what the student asked for already worked.
+    fn scrub_or_warn(&self) {
+        if let Err(e) = self.scrub() {
+            log::warn!("deleted data may remain in the database files: {e}");
+        }
     }
 
     // ------------------------------------------------------------- settings
@@ -368,14 +428,22 @@ impl Db {
 
     // ------------------------------------------------------------ histories
 
-    pub fn save_history(&self, raw: &str, h: &AcademicHistory) -> Result<StoredHistory> {
+    /// Store the history just loaded in place of the previous one.
+    pub fn save_history(&mut self, raw: &str, h: &AcademicHistory) -> Result<StoredHistory> {
         let at = now();
-        self.conn.execute(
+        let tx = self.conn.transaction()?;
+        tx.execute(
             "INSERT INTO histories (raw, parsed, created_at) VALUES (?1, ?2, ?3)",
             params![raw, serde_json::to_string(h)?, at],
         )?;
+        let id = tx.last_insert_rowid();
+        let replaced = keep_latest_history(&tx)?;
+        tx.commit()?;
+        if replaced > 0 {
+            self.scrub_or_warn();
+        }
         Ok(StoredHistory {
-            id: self.conn.last_insert_rowid(),
+            id,
             history: h.clone(),
             created_at: parse_time(&at),
         })
@@ -402,7 +470,7 @@ impl Db {
 
     pub fn delete_histories(&self) -> Result<()> {
         self.conn.execute("DELETE FROM histories", [])?;
-        Ok(())
+        self.scrub()
     }
 
     // -------------------------------------------------------------- prereqs
@@ -474,7 +542,7 @@ impl Db {
         if settings {
             self.conn.execute("DELETE FROM settings", [])?;
         }
-        Ok(())
+        self.scrub()
     }
 }
 
@@ -540,5 +608,130 @@ mod tests {
         db.save_schedule(&b).unwrap();
         db.reorder_schedules(&[b.id.clone(), a.id.clone()]).unwrap();
         assert_eq!(db.schedules().unwrap()[0].name, "b");
+    }
+
+    /// A database in its own temporary folder, removed at the end of the test.
+    struct TempDb(std::path::PathBuf);
+
+    impl TempDb {
+        fn new() -> TempDb {
+            let dir = std::env::temp_dir().join(format!("bc-core-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&dir).unwrap();
+            TempDb(dir)
+        }
+
+        fn path(&self) -> std::path::PathBuf {
+            self.0.join("test.db")
+        }
+
+        fn files(&self) -> Vec<std::path::PathBuf> {
+            std::fs::read_dir(&self.0)
+                .unwrap()
+                .map(|f| f.unwrap().path())
+                .collect()
+        }
+
+        /// Whether `text` can be read in any of the files, as someone opening them would.
+        fn contains(&self, text: &str) -> bool {
+            self.files().iter().any(|f| {
+                let bytes = std::fs::read(f).unwrap();
+                bytes.windows(text.len()).any(|w| w == text.as_bytes())
+            })
+        }
+    }
+
+    impl Drop for TempDb {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn history() -> AcademicHistory {
+        let sample = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/history_sample.txt"
+        );
+        crate::academic::parse(&std::fs::read_to_string(sample).unwrap()).unwrap()
+    }
+
+    /// Long enough to span several pages of the file.
+    fn history_text(mark: &str) -> String {
+        format!("{mark} ").repeat(2_000)
+    }
+
+    fn count_histories(db: &Db) -> i64 {
+        db.conn
+            .query_row("SELECT COUNT(*) FROM histories", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_new_history_replaces_the_previous_one() {
+        let dir = TempDb::new();
+        let mut db = Db::open(&dir.path()).unwrap();
+        db.save_history(&history_text("PRIMERA"), &history())
+            .unwrap();
+        let second = db
+            .save_history(&history_text("SEGUNDA"), &history())
+            .unwrap();
+        assert_eq!(count_histories(&db), 1);
+        assert_eq!(db.latest_history().unwrap().unwrap().id, second.id);
+        assert!(dir.contains("SEGUNDA"));
+        assert!(!dir.contains("PRIMERA"));
+    }
+
+    #[test]
+    fn opening_removes_the_histories_older_versions_accumulated() {
+        let dir = TempDb::new();
+        {
+            let db = Db::open(&dir.path()).unwrap();
+            let parsed = serde_json::to_string(&history()).unwrap();
+            for mark in ["PRIMERA", "SEGUNDA"] {
+                db.conn
+                    .execute(
+                        "INSERT INTO histories (raw, parsed, created_at) VALUES (?1, ?2, ?3)",
+                        params![history_text(mark), parsed, now()],
+                    )
+                    .unwrap();
+            }
+        }
+        assert!(dir.contains("PRIMERA"));
+        let db = Db::open(&dir.path()).unwrap();
+        assert_eq!(count_histories(&db), 1);
+        assert!(db.latest_history().unwrap().is_some());
+        assert!(dir.contains("SEGUNDA"));
+        assert!(!dir.contains("PRIMERA"));
+    }
+
+    #[test]
+    fn deleted_data_cannot_be_read_in_the_files() {
+        let clears: [fn(&Db) -> Result<()>; 2] = [Db::delete_histories, |db| db.reset(false)];
+        for clear in clears {
+            let dir = TempDb::new();
+            let mut db = Db::open(&dir.path()).unwrap();
+            db.save_history(&history_text("PRIVADA"), &history())
+                .unwrap();
+            assert!(dir.contains("PRIVADA"));
+            clear(&db).unwrap();
+            assert!(!dir.contains("PRIVADA"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_owner_can_read_the_database() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDb::new();
+        // Earlier versions left the files readable by everyone.
+        std::fs::write(dir.path(), "").unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
+        let db = Db::open(&dir.path()).unwrap();
+        db.set_setting("theme", &serde_json::json!("dark")).unwrap();
+        let files = dir.files();
+        assert!(files.len() > 1, "the -wal file should exist: {files:?}");
+        for f in files {
+            let mode = std::fs::metadata(&f).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{f:?}");
+        }
     }
 }

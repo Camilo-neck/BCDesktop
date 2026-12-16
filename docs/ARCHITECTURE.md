@@ -75,9 +75,11 @@ Un archivo `bettercampus.db` en el directorio de datos de la app, con migracione
 | `courses` | Biblioteca del estudiante: curso, color, fecha de agregado |
 | `favorites` | Grupos marcados con corazón |
 | `schedules` | Horarios con su posición |
-| `histories` | Texto original y resultado del parser de cada historia cargada |
+| `histories` | Texto original y resultado del parser de la última historia cargada |
 | `prereqs` | Prerrequisitos descargados por plan |
 | `cache` | Respuestas del SIA y de servicios externos con fecha de expiración |
+
+Al cargar una historia se borra la anterior. SQLite no elimina del archivo lo que se borra, así que al reemplazar o borrar la historia, o al borrar los datos, `Db::scrub` compacta la base y vacía el WAL. En Linux y macOS, la base y sus archivos auxiliares solo los puede leer el usuario (`0600`).
 
 Vigencia de la caché: desplegables 7 días, oferta de una carrera 6 horas, reseñas de profesores 7 días, cupos históricos 12 horas.
 

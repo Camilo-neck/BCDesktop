@@ -4,6 +4,12 @@ Todos los cambios relevantes del proyecto. El formato sigue [Keep a Changelog](h
 
 ## [Sin publicar]
 
+### Seguridad
+
+- La app guarda solo la última historia académica que cargaste; antes conservaba todas. Las anteriores se borran al abrir esta versión.
+- Al reemplazar o borrar tu historia, o al borrar tus datos, la información ya no queda legible en los archivos de la app.
+- En Linux y macOS, otras cuentas del mismo computador ya no pueden leer la base de datos de la app.
+
 ## [0.2.1] - 2026-10-16
 
 ### Corregido
