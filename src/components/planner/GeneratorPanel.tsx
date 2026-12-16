@@ -6,11 +6,12 @@ import { Button } from "@/components/ui/button";
 import { Badge, EmptyState, Input, Label, Segmented } from "@/components/ui/misc";
 import { Checkbox, Slider, Switch, Tooltip } from "@/components/ui/primitives";
 import { useAutoTour } from "@/components/tour/Tour";
+import { findGroup } from "@/lib/activities";
 import { api, errorMessage } from "@/lib/api";
 import { resolve, useLibraryIndex, useScheduleEditor } from "@/lib/data";
 import { useSettings } from "@/lib/settings";
 import { useUi } from "@/lib/store";
-import { DAYS, type Day, type GeneratedSchedule, type GenerateResult, type TimeOfDay } from "@/lib/types";
+import { DAYS, type Course, type Day, type GeneratedSchedule, type GenerateResult, type LibraryCourse, type Selection, type TimeOfDay } from "@/lib/types";
 import { cn, DAY_SHORT, hhmm } from "@/lib/utils";
 import { eventsFrom, WeekGrid } from "./WeekGrid";
 
@@ -21,6 +22,15 @@ const WEIGHTS = [
 ];
 
 const PREVIEW_DAYS = DAYS.filter((d) => d !== "SUN");
+
+/** The course as the generator needs it: a locked mix of activities is one more of its groups. */
+function withLockedChoice(item: LibraryCourse, locked: Selection[]): Course {
+  const { course } = item;
+  const groupId = locked.find((s) => s.courseCode === course.code)?.groupId;
+  if (!groupId || course.groups.some((g) => g.id === groupId)) return course;
+  const choice = findGroup(item, groupId);
+  return choice ? { ...course, groups: [...course.groups, choice] } : course;
+}
 
 export function GeneratorPanel() {
   const editor = useScheduleEditor();
@@ -51,7 +61,8 @@ export function GeneratorPanel() {
     setRunning(true);
     setResult(null);
     try {
-      const courses = candidates.filter((c) => chosen.has(c.course.code)).map((c) => c.course);
+      const locked = keepCurrent ? (editor.active?.selections ?? []).filter((s) => chosen.has(s.courseCode)) : [];
+      const courses = candidates.filter((c) => chosen.has(c.course.code)).map((c) => withLockedChoice(c, locked));
       const r = await api.generate({
         courses,
         constraints: {
@@ -60,7 +71,7 @@ export function GeneratorPanel() {
           maxCredits: maxCredits ? Number(maxCredits) : null,
           onlyWithSpots: onlySpots,
           blocks: editor.active?.blocks ?? [],
-          locked: keepCurrent ? (editor.active?.selections ?? []).filter((s) => chosen.has(s.courseCode)) : [],
+          locked,
           excluded: [],
         },
         preferences: {
@@ -181,6 +192,11 @@ export function GeneratorPanel() {
                   </label>
                 </div>
               </div>
+              {candidates.some((c) => c.byActivity && chosen.has(c.course.code)) && (
+                <p className="flex items-start gap-1.5 text-xs text-on-surface-variant">
+                  <Info className="mt-0.5 size-3.5 shrink-0" /> El generador usa grupos completos. Para conservar las actividades que elegiste por separado, activa «Fijar elegidos».
+                </p>
+              )}
               {!!editor.active?.blocks.length && (
                 <p className="flex items-center gap-1.5 text-xs text-on-surface-variant">
                   <Info className="size-3.5" /> Se respetan tus {editor.active.blocks.length} bloques personales.

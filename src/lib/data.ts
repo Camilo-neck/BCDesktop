@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { chosenActivities, findGroup, toggleActivity, wholeGroupOf } from "./activities";
 import { api, errorMessage } from "./api";
 import { useSetSetting, useSettings } from "./settings";
 import { useUi } from "./store";
@@ -19,6 +20,8 @@ export interface ResolvedSelection {
   selection: Selection;
   course: Course;
   group: Group;
+  /** Where the classes of `group` come from: itself, or each activity chosen apart. */
+  parts: Group[];
   color: string;
 }
 
@@ -46,8 +49,10 @@ export function resolve(index: LibraryIndex, selections: Selection[]): ResolvedS
   const out: ResolvedSelection[] = [];
   for (const selection of selections) {
     const item = index.byCode.get(selection.courseCode);
-    const group = item?.course.groups.find((g) => g.id === selection.groupId);
-    if (item && group) out.push({ selection, course: item.course, group, color: item.color });
+    const group = item && findGroup(item, selection.groupId);
+    if (!item || !group) continue;
+    const parts = item.course.groups.includes(group) ? [group] : chosenActivities(item, group.id);
+    out.push({ selection, course: item.course, group, parts, color: item.color });
   }
   return out;
 }
@@ -56,6 +61,9 @@ export function resolve(index: LibraryIndex, selections: Selection[]): ResolvedS
 export function collidingWith(index: LibraryIndex, selections: Selection[], courseCode: string, group: Group): ResolvedSelection[] {
   return resolve(index, selections).filter((r) => r.course.code !== courseCode && groupsCollide(r.group, group));
 }
+
+/** Group id `schedule` has for a course: a whole group or a list of activities. */
+const chosenIn = (schedule: Schedule, courseCode: string) => schedule.selections.find((s) => s.courseCode === courseCode)?.groupId;
 
 export function useActiveSchedule() {
   const { data: schedules } = useSchedules();
@@ -124,19 +132,19 @@ export function useScheduleEditor() {
     [active],
   );
 
-  const selectGroup = useCallback(
-    (courseCode: string, groupId: string, opts: { force?: boolean } = {}) => {
+  /** Change what the active schedule takes from a course. `added` are the classes being added, to
+   *  look for clashes; `next` gives the new selection from the current one, or null to take the
+   *  course off. Asks before replacing other courses. */
+  const changeChoice = useCallback(
+    (courseCode: string, added: Group, next: (current: string | undefined) => string | null) => {
       if (!active) return false;
-      const item = index.byCode.get(courseCode);
-      const group = item?.course.groups.find((g) => g.id === groupId);
-      if (!item || !group) return false;
-      const current = active.selections.find((s) => s.courseCode === courseCode);
-      if (current?.groupId === groupId) {
-        commit(active.id, { selections: active.selections.filter((s) => s.courseCode !== courseCode) });
-        return true;
-      }
-      const clashes = conflictsWith(courseCode, group);
-      if (clashes.length && !opts.force) {
+      const withChoice = (schedule: Schedule, dropped: Set<string>): Selection[] => {
+        const groupId = next(chosenIn(schedule, courseCode));
+        const rest = schedule.selections.filter((s) => s.courseCode !== courseCode && !dropped.has(s.courseCode));
+        return groupId === null ? rest : [...rest, { courseCode, groupId }];
+      };
+      const clashes = conflictsWith(courseCode, added);
+      if (clashes.length) {
         toast.error(`Choca con ${clashes.map((c) => c.course.name).join(", ")}`, {
           description: "Quita esa asignatura o elige otro grupo.",
           action: {
@@ -145,17 +153,15 @@ export function useScheduleEditor() {
             onClick: () => {
               const latest = currentSchedule(active.id);
               if (!latest) return;
-              const colliding = new Set(collidingWith(index, latest.selections, courseCode, group).map((r) => r.course.code));
-              const keep = latest.selections.filter((s) => s.courseCode !== courseCode && !colliding.has(s.courseCode));
-              commit(latest.id, { selections: [...keep, { courseCode, groupId }] });
+              const colliding = new Set(collidingWith(index, latest.selections, courseCode, added).map((r) => r.course.code));
+              commit(latest.id, { selections: withChoice(latest, colliding) });
             },
           },
         });
         return false;
       }
-      if (group.spots === 0) toast.warning("Este grupo no tiene cupos disponibles", { description: "Se agregó igual, por si se liberan." });
-      const rest = active.selections.filter((s) => s.courseCode !== courseCode);
-      commit(active.id, { selections: [...rest, { courseCode, groupId }] });
+      if (added.spots === 0) toast.warning("Este grupo no tiene cupos disponibles", { description: "Se agregó igual, por si se liberan." });
+      commit(active.id, { selections: withChoice(active, new Set()) });
       return true;
     },
     [active, index, commit, conflictsWith, currentSchedule],
@@ -164,6 +170,71 @@ export function useScheduleEditor() {
   const removeCourse = useCallback(
     (courseCode: string) => active && commit(active.id, { selections: active.selections.filter((s) => s.courseCode !== courseCode) }),
     [active, commit],
+  );
+
+  /** Choose a whole group, or take the course off if it was already chosen. */
+  const selectGroup = useCallback(
+    (courseCode: string, groupId: string) => {
+      const item = index.byCode.get(courseCode);
+      const group = item && findGroup(item, groupId);
+      if (!active || !group) return false;
+      if (chosenIn(active, courseCode) === groupId) {
+        removeCourse(courseCode);
+        return true;
+      }
+      return changeChoice(courseCode, group, () => groupId);
+    },
+    [active, index, changeChoice, removeCourse],
+  );
+
+  /** Choose one activity of a group, keeping the other activities of the course as they are. */
+  const selectActivity = useCallback(
+    (courseCode: string, activity: Group) => {
+      const item = index.byCode.get(courseCode);
+      if (!active || !item) return false;
+      const current = chosenIn(active, courseCode);
+      const chosen = chosenActivities(item, current);
+      if (chosen.some((a) => a.id === activity.id)) {
+        const groupId = toggleActivity(item, current, activity);
+        const rest = active.selections.filter((s) => s.courseCode !== courseCode);
+        commit(active.id, { selections: groupId === null ? rest : [...rest, { courseCode, groupId }] });
+        return true;
+      }
+      const clash = chosen.find((a) => a.activity !== activity.activity && groupsCollide(a, activity));
+      if (clash) {
+        toast.error(`Choca con ${clash.activity} de la misma asignatura`, { description: "Elige otro grupo para una de las dos actividades." });
+        return false;
+      }
+      return changeChoice(courseCode, activity, (id) => toggleActivity(item, id, activity));
+    },
+    [active, index, changeChoice, commit],
+  );
+
+  /** Back to whole groups: activities of a single group become that group; a mix has no whole
+   *  group to become, so the course leaves the schedule. `onUndo` returns to choosing by activity. */
+  const regroup = useCallback(
+    (courseCode: string, onUndo: () => void) => {
+      const item = index.byCode.get(courseCode);
+      const current = active && chosenIn(active, courseCode);
+      if (!active || !item || !current || item.course.groups.some((g) => g.id === current)) return;
+      const rest = active.selections.filter((s) => s.courseCode !== courseCode);
+      const whole = wholeGroupOf(item, current);
+      commit(active.id, { selections: whole ? [...rest, { courseCode, groupId: whole }] : rest });
+      if (whole) return;
+      toast(`${item.course.name} salió del horario`, {
+        description: "Tenía actividades de grupos distintos. Elige un grupo completo.",
+        action: {
+          label: "Deshacer",
+          onClick: () => {
+            onUndo();
+            const latest = currentSchedule(active.id);
+            if (!latest || chosenIn(latest, courseCode)) return;
+            commit(latest.id, { selections: [...latest.selections, { courseCode, groupId: current }] });
+          },
+        },
+      });
+    },
+    [active, index, commit, currentSchedule],
   );
 
   const activeId = active?.id;
@@ -222,6 +293,8 @@ export function useScheduleEditor() {
     index,
     resolved: active ? resolve(index, active.selections) : [],
     selectGroup,
+    selectActivity,
+    regroup,
     removeCourse,
     replaceSelections,
     setBlocks,
@@ -251,6 +324,17 @@ export function useLibraryActions() {
         l ? { ...l, courses: l.courses.map((c) => (c.course.code === code ? { ...c, color } : c)) } : l,
       );
       await api.setCourseColor(code, color);
+    },
+    async setByActivity(code: string, byActivity: boolean) {
+      qc.setQueryData<Library>(["library"], (l) =>
+        l ? { ...l, courses: l.courses.map((c) => (c.course.code === code ? { ...c, byActivity } : c)) } : l,
+      );
+      try {
+        await api.setByActivity(code, byActivity);
+      } catch (e) {
+        toast.error("No se pudo guardar el cambio", { description: errorMessage(e) });
+        await qc.invalidateQueries({ queryKey: ["library"] });
+      }
     },
     async toggleFavorite(sel: Selection) {
       qc.setQueryData<Library>(["library"], (l) => {

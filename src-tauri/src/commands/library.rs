@@ -166,6 +166,16 @@ pub fn library_set_color(state: State<'_, AppState>, code: String, color: String
     Ok(())
 }
 
+/// Choose the groups of a course activity by activity, or as whole groups.
+#[tauri::command(async)]
+pub fn library_set_by_activity(
+    state: State<'_, AppState>,
+    code: String,
+    by_activity: bool,
+) -> CmdResult<()> {
+    state.db().set_by_activity(&code, by_activity)
+}
+
 #[tauri::command(async)]
 pub fn favorites_toggle(state: State<'_, AppState>, selection: Selection) -> CmdResult<bool> {
     state.db().toggle_favorite(&selection)

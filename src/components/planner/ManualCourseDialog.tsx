@@ -14,6 +14,7 @@ const emptySession = (): Session => ({ day: "MON", start: 7 * 60, end: 9 * 60, r
 const emptyGroup = (n: number): Group => ({
   id: String(n),
   label: `Grupo ${n}`,
+  activity: "",
   professors: [],
   faculty: "",
   sessions: [emptySession()],

@@ -9,8 +9,9 @@ use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::model::{Course, Day};
+use crate::model::Day;
 use crate::scheduler::Schedule;
+use crate::storage::LibraryCourse;
 
 /// One weekly-repeating class, ready for any calendar.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -69,18 +70,18 @@ impl Term {
 /// write every event they receive.
 pub fn events_for(
     schedule: &Schedule,
-    courses: &[Course],
+    library: &[LibraryCourse],
     term: Term,
-    colors: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<CalendarEvent> {
     let mut out = Vec::new();
     for sel in &schedule.selections {
-        let Some(course) = courses.iter().find(|c| c.code == sel.course_code) else {
+        let Some(item) = library.iter().find(|l| l.course.code == sel.course_code) else {
             continue;
         };
-        let Some(group) = course.group(&sel.group_id) else {
+        let Some(group) = item.group(&sel.group_id) else {
             continue;
         };
+        let course = &item.course;
         let (from, until) = match (term.use_group_dates, group.starts_on, group.ends_on) {
             (true, Some(a), Some(b)) => (a, b),
             _ => (term.from, term.until),
@@ -106,7 +107,7 @@ pub fn events_for(
                 end: s.end,
                 from,
                 until,
-                color: colors(&course.code),
+                color: Some(item.color.clone()),
             });
         }
     }
@@ -134,6 +135,8 @@ pub fn events_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{Course, CourseSource, Group, Session, Typology};
+    use crate::scheduler::Selection;
 
     #[test]
     fn first_date_moves_forward_to_weekday() {
@@ -177,47 +180,81 @@ mod tests {
         );
     }
 
-    #[test]
-    fn classes_that_never_happen_in_the_term_are_dropped() {
-        use crate::model::{CourseSource, Group, Session, Typology};
-        use crate::scheduler::Selection;
+    /// A library entry for course "A" with the given groups and activities.
+    fn item(groups: Vec<Group>, activities: Vec<Group>) -> LibraryCourse {
+        LibraryCourse {
+            course: Course {
+                code: "A".into(),
+                name: "Curso A".into(),
+                credits: 3,
+                typology: Typology::Other,
+                groups,
+                fetched_at: chrono::Utc::now(),
+                source: CourseSource::Sia,
+                career: None,
+            },
+            color: "#388e3c".into(),
+            added_at: chrono::Utc::now(),
+            activities,
+            by_activity: false,
+        }
+    }
 
-        let session = |day| Session {
-            day,
-            start: 7 * 60,
-            end: 9 * 60,
-            room: String::new(),
-        };
-        let course = Course {
-            code: "A".into(),
-            name: "Curso A".into(),
-            credits: 3,
-            typology: Typology::Other,
-            groups: vec![Group {
-                id: "1".into(),
-                label: "Grupo 1".into(),
-                professors: vec![],
-                faculty: String::new(),
-                sessions: vec![session(Day::Tue), session(Day::Thu)],
-                duration: String::new(),
-                shift: String::new(),
-                spots: None,
-                starts_on: None,
-                ends_on: None,
-            }],
-            fetched_at: chrono::Utc::now(),
-            source: CourseSource::Sia,
-            career: None,
-        };
+    fn group(id: &str, days: &[Day]) -> Group {
+        Group {
+            id: id.into(),
+            label: format!("Grupo {id}"),
+            activity: String::new(),
+            professors: vec![],
+            faculty: String::new(),
+            sessions: days
+                .iter()
+                .map(|day| Session {
+                    day: *day,
+                    start: 7 * 60,
+                    end: 9 * 60,
+                    room: String::new(),
+                })
+                .collect(),
+            duration: String::new(),
+            shift: String::new(),
+            spots: None,
+            starts_on: None,
+            ends_on: None,
+        }
+    }
+
+    fn exported_days(item: LibraryCourse, group_id: &str, term: Term) -> Vec<Day> {
         let mut schedule = Schedule::new("2026-2");
         schedule.selections.push(Selection {
             course_code: "A".into(),
-            group_id: "1".into(),
+            group_id: group_id.into(),
         });
+        let events = events_for(&schedule, &[item], term);
+        events.iter().map(|e| e.day).collect()
+    }
 
+    #[test]
+    fn classes_that_never_happen_in_the_term_are_dropped() {
         // Monday 24 to Wednesday 26: the Tuesday class happens, the Thursday one never does.
-        let events = events_for(&schedule, &[course], term(24, 26), &|_| None);
-        let days: Vec<Day> = events.iter().map(|e| e.day).collect();
-        assert_eq!(days, vec![Day::Tue]);
+        let item = item(vec![group("1", &[Day::Tue, Day::Thu])], vec![]);
+        assert_eq!(exported_days(item, "1", term(24, 26)), [Day::Tue]);
+    }
+
+    #[test]
+    fn activities_of_different_groups_are_exported_together() {
+        let item = item(
+            vec![group("1", &[Day::Mon, Day::Tue])],
+            vec![
+                group("1 · Taller", &[Day::Mon]),
+                group("1 · Laboratorio", &[Day::Tue]),
+                group("5 · Laboratorio", &[Day::Fri]),
+            ],
+        );
+        let choice = "1 · Taller + 5 · Laboratorio";
+        assert_eq!(
+            exported_days(item, choice, term(24, 30)),
+            [Day::Mon, Day::Fri]
+        );
     }
 }

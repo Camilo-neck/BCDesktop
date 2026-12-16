@@ -48,6 +48,7 @@ El buscador público es una página Oracle ADF. Cada clic es un POST de formular
 
 Detalles a tener en cuenta:
 - El SIA entrega una página de "loopback" JavaScript a navegadores reales, así que el cliente se identifica como `BetterCampus-Desktop/<versión>`.
+- La página de una asignatura agrupa por actividad (taller, magistral, laboratorio) y repite cada grupo en todas, solo con las clases de esa actividad. Si publica el semestre en dos periodos, repite además la clase en cada uno. El parser conserva esas partes con el nombre de su actividad; al leer la biblioteca, `model::join_group_parts` deja una entrada por grupo y una sesión por clase semanal, y `model::split_by_activity` da las actividades por separado.
 - La sesión expira tras unos minutos sin uso. `SiaService` la reabre y reintenta una vez (macro `with_session!`).
 - La descarga de prerrequisitos de un plan completo usa hasta 3 sesiones en paralelo.
 - Todos los ids ADF están en `sia/constants.rs`.
@@ -65,6 +66,12 @@ Detalles a tener en cuenta:
 5. Se conserva un heap acotado con los `limit` mejores según el puntaje: huecos, días con clase, horas fuera de la jornada preferida, favoritos y cupos escasos.
 6. Si ninguna combinación incluye todas las materias, se repite permitiendo omitir materias y se maximiza cuántas entran.
 
+Siempre combina grupos completos. Una mezcla de actividades elegida por el estudiante solo participa si está fijada, como un grupo más de su materia.
+
+### Elección por actividades
+
+Un horario guarda una sola selección por materia. Su `groupId` nombra un grupo completo (`1`) o las actividades elegidas (`1 · Taller + 5 · Laboratorio`), así que los créditos y los conteos no dependen de cómo se eligió. Lo resuelven `LibraryCourse::group` en Rust (exportaciones) y `lib/activities.ts` en la interfaz, que deben leer el mismo formato. La columna `by_activity` solo cambia lo que muestra la lista de asignaturas, no los horarios guardados.
+
 ### Almacenamiento
 
 Un archivo `bettercampus.db` en el directorio de datos de la app, con migraciones versionadas por `PRAGMA user_version`. Los objetos de dominio se guardan como JSON; las columnas restantes sirven para ordenar y expirar.
@@ -72,7 +79,7 @@ Un archivo `bettercampus.db` en el directorio de datos de la app, con migracione
 | Tabla | Contenido |
 | --- | --- |
 | `settings` | Ajustes clave → JSON (tema, carrera por defecto, tutoriales vistos…) |
-| `courses` | Biblioteca del estudiante: curso, color, fecha de agregado |
+| `courses` | Biblioteca del estudiante: curso, color, fecha de agregado y si elige por actividades |
 | `favorites` | Grupos marcados con corazón |
 | `schedules` | Horarios con su posición |
 | `histories` | Texto original y resultado del parser de cada historia cargada |
@@ -87,7 +94,7 @@ Vigencia de la caché: desplegables 7 días, oferta de una carrera 6 horas, rese
 | --- | --- |
 | Sistema | `app_info`, `settings_get`, `settings_set`, `cache_clear`, `data_reset` |
 | Catálogo | `catalog_levels`, `catalog_campuses`, `catalog_faculties`, `catalog_plans`, `catalog_courses`, `sia_cancel` |
-| Biblioteca | `library_list`, `library_fetch`, `library_refresh`, `library_save_manual`, `library_remove`, `library_set_color`, `favorites_toggle` |
+| Biblioteca | `library_list`, `library_fetch`, `library_refresh`, `library_save_manual`, `library_remove`, `library_set_color`, `library_set_by_activity`, `favorites_toggle` |
 | Horarios | `schedules_list`, `schedule_create`, `schedule_save`, `schedule_duplicate`, `schedule_delete`, `schedules_reorder`, `schedules_generate` |
 | Historia | `history_parse`, `history_latest`, `history_clear`, `calc_papa_after`, `calc_papi_for`, `calc_max_papa` |
 | Plan | `plans_list`, `plan_fetch`, `plan_delete`, `plan_graph` |

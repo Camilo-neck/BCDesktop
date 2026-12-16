@@ -57,13 +57,7 @@ fn schedule_events(
         .into_iter()
         .find(|s| s.id == schedule_id)
         .ok_or_else(|| Error::NotFound("Horario no encontrado".into()))?;
-    let library = db.library()?;
-    let colors: HashMap<String, String> = library
-        .iter()
-        .map(|l| (l.course.code.clone(), l.color.clone()))
-        .collect();
-    let courses: Vec<_> = library.into_iter().map(|l| l.course).collect();
-    let events = events_for(&schedule, &courses, term, &|code| colors.get(code).cloned());
+    let events = events_for(&schedule, &db.library()?, term);
     if events.is_empty() {
         return Err(Error::Invalid(
             "El horario no tiene clases entre las fechas del semestre.".into(),

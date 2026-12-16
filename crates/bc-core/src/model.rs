@@ -1,5 +1,7 @@
 //! Domain types shared by every module and sent to the UI as camelCase JSON.
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -96,6 +98,10 @@ pub struct Group {
     pub id: String,
     /// Full SIA label, e.g. "(1) Grupo 1 - BIOLOGIA".
     pub label: String,
+    /// Activity its classes belong to ("Taller"), or empty when they span several or the SIA
+    /// did not name it.
+    #[serde(default)]
+    pub activity: String,
     #[serde(default)]
     pub professors: Vec<String>,
     #[serde(default)]
@@ -113,6 +119,121 @@ pub struct Group {
     pub starts_on: Option<NaiveDate>,
     #[serde(default)]
     pub ends_on: Option<NaiveDate>,
+}
+
+impl Group {
+    /// Add the classes, professors and dates of `part`, another activity of this same group.
+    fn absorb(&mut self, part: Group) {
+        if self.activity != part.activity {
+            self.activity.clear();
+        }
+        self.sessions.extend(part.sessions);
+        self.sessions.sort_by_key(|s| (s.day, s.start));
+        for professor in part.professors {
+            if !self.professors.contains(&professor) {
+                self.professors.push(professor);
+            }
+        }
+        for (field, value) in [
+            (&mut self.faculty, part.faculty),
+            (&mut self.duration, part.duration),
+            (&mut self.shift, part.shift),
+        ] {
+            if field.is_empty() {
+                *field = value;
+            }
+        }
+        // A student enrolls in every activity at once, so the fullest one sets the limit.
+        self.spots = self.spots.into_iter().chain(part.spots).min();
+        self.starts_on = self.starts_on.into_iter().chain(part.starts_on).min();
+        self.ends_on = self.ends_on.into_iter().chain(part.ends_on).max();
+    }
+}
+
+/// Separates the rooms of a class that changes room during the semester.
+const ROOM_SEPARATOR: &str = " / ";
+
+/// Undo how the SIA splits a group. It lists a course by activity (workshop, lecture,
+/// laboratory) and repeats every group under each one, with only that activity's classes; and
+/// when the semester is published in two periods, it repeats the class in each. The result has
+/// one entry per group id, in order of first appearance, and one session per weekly class.
+pub fn join_group_parts(groups: Vec<Group>) -> Vec<Group> {
+    let mut joined: Vec<Group> = Vec::with_capacity(groups.len());
+    for part in groups {
+        match joined.iter_mut().find(|g| g.id == part.id) {
+            Some(group) => group.absorb(part),
+            None => joined.push(part),
+        }
+    }
+    for group in &mut joined {
+        group.sessions = join_repeated_classes(std::mem::take(&mut group.sessions));
+    }
+    joined
+}
+
+/// Between the group and the activity in the id of one activity of a group: "1 · Taller".
+const ACTIVITY_SEPARATOR: &str = " · ";
+/// Between the activities of a selection that takes them from different groups:
+/// "1 · Taller + 5 · Laboratorio". `src/lib/activities.ts` writes and reads the same ids.
+const CHOICE_SEPARATOR: &str = " + ";
+
+/// The groups of a course as one entry per group and activity, so each activity can be chosen on
+/// its own. Empty when there is nothing to choose apart: no group has two activities, or the
+/// course was saved before their names were kept.
+pub fn split_by_activity(parts: &[Group]) -> Vec<Group> {
+    if parts.iter().any(|p| p.activity.is_empty()) {
+        return Vec::new();
+    }
+    let groups: HashSet<&str> = parts.iter().map(|p| p.id.as_str()).collect();
+    let activities = join_group_parts(
+        parts
+            .iter()
+            .map(|p| Group {
+                id: format!("{}{ACTIVITY_SEPARATOR}{}", p.id, p.activity),
+                ..p.clone()
+            })
+            .collect(),
+    );
+    if activities.len() == groups.len() {
+        return Vec::new();
+    }
+    activities
+}
+
+/// The activities listed in `choice` as one group, skipping those no longer offered.
+pub fn join_choice(choice: &str, activities: &[Group]) -> Option<Group> {
+    let chosen = choice
+        .split(CHOICE_SEPARATOR)
+        .filter_map(|id| activities.iter().find(|a| a.id == id))
+        .map(|a| Group {
+            id: choice.to_owned(),
+            ..a.clone()
+        })
+        .collect();
+    join_group_parts(chosen).pop()
+}
+
+/// Keep one session per day and time, with every room it is held in.
+fn join_repeated_classes(sessions: Vec<Session>) -> Vec<Session> {
+    let mut joined: Vec<Session> = Vec::with_capacity(sessions.len());
+    for session in sessions {
+        let time = (session.day, session.start, session.end);
+        match joined.iter_mut().find(|s| (s.day, s.start, s.end) == time) {
+            Some(class) => add_room(&mut class.room, &session.room),
+            None => joined.push(session),
+        }
+    }
+    joined
+}
+
+fn add_room(rooms: &mut String, room: &str) {
+    if room.is_empty() || rooms.split(ROOM_SEPARATOR).any(|known| known == room) {
+        return;
+    }
+    if !rooms.is_empty() {
+        rooms.push_str(ROOM_SEPARATOR);
+    }
+    rooms.push_str(room);
 }
 
 impl Group {
@@ -355,6 +476,139 @@ mod tests {
             Typology::LibreEleccion
         );
         assert_eq!(Typology::parse("NIVELACIÓN"), Typology::Nivelacion);
+    }
+
+    fn activity(id: &str, day: Day, spots: Option<u32>) -> Group {
+        Group {
+            id: id.into(),
+            label: format!("({id}) Grupo {id}"),
+            activity: String::new(),
+            professors: vec!["Ana".into()],
+            faculty: String::new(),
+            sessions: vec![Session {
+                day,
+                start: 420,
+                end: 540,
+                room: String::new(),
+            }],
+            duration: String::new(),
+            shift: String::new(),
+            spots,
+            starts_on: None,
+            ends_on: None,
+        }
+    }
+
+    #[test]
+    fn activities_of_a_group_become_one_group() {
+        let mut lab = activity("1", Day::Mon, Some(2));
+        lab.professors = vec!["Ana".into(), "Luis".into()];
+        lab.faculty = "FACULTAD DE CIENCIAS".into();
+        lab.starts_on = NaiveDate::from_ymd_opt(2026, 8, 24);
+        let groups = join_group_parts(vec![
+            activity("1", Day::Thu, Some(5)),
+            activity("2", Day::Tue, None),
+            lab,
+        ]);
+
+        let ids: Vec<_> = groups.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, ["1", "2"]);
+        let days: Vec<_> = groups[0].sessions.iter().map(|s| s.day).collect();
+        assert_eq!(days, [Day::Mon, Day::Thu]);
+        assert_eq!(groups[0].professors, ["Ana", "Luis"]);
+        assert_eq!(groups[0].faculty, "FACULTAD DE CIENCIAS");
+        assert_eq!(groups[0].spots, Some(2));
+        assert_eq!(groups[0].starts_on, NaiveDate::from_ymd_opt(2026, 8, 24));
+        assert_eq!(groups[1], activity("2", Day::Tue, None));
+    }
+
+    fn named(id: &str, name: &str, day: Day) -> Group {
+        Group {
+            activity: name.into(),
+            ..activity(id, day, None)
+        }
+    }
+
+    #[test]
+    fn groups_split_by_activity_only_when_some_group_has_two() {
+        let parts = [
+            named("1", "Taller", Day::Mon),
+            named("2", "Taller", Day::Tue),
+            named("1", "Laboratorio", Day::Wed),
+            // The same activity published in two periods stays one entry.
+            named("1", "Laboratorio", Day::Wed),
+        ];
+        let split = split_by_activity(&parts);
+        let ids: Vec<_> = split.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, ["1 · Taller", "2 · Taller", "1 · Laboratorio"]);
+        assert_eq!(split[2].sessions.len(), 1);
+
+        assert!(split_by_activity(&parts[..2]).is_empty());
+        let unnamed = [activity("1", Day::Mon, None), activity("1", Day::Tue, None)];
+        assert!(split_by_activity(&unnamed).is_empty());
+    }
+
+    #[test]
+    fn a_choice_joins_activities_of_different_groups() {
+        let activities = split_by_activity(&[
+            named("1", "Taller", Day::Mon),
+            named("1", "Laboratorio", Day::Wed),
+            named("5", "Laboratorio", Day::Fri),
+        ]);
+        let choice = "1 · Taller + 5 · Laboratorio";
+        let group = join_choice(choice, &activities).unwrap();
+        assert_eq!(group.id, choice);
+        assert_eq!(group.activity, "");
+        let days: Vec<_> = group.sessions.iter().map(|s| s.day).collect();
+        assert_eq!(days, [Day::Mon, Day::Fri]);
+
+        // Group 9 was withdrawn: the rest of the choice still stands.
+        let partial = join_choice("1 · Taller + 9 · Laboratorio", &activities).unwrap();
+        assert_eq!(partial.sessions.len(), 1);
+        assert_eq!(join_choice("9 · Taller", &activities), None);
+    }
+
+    fn rooms_of_repeated_class(rooms: &[&str]) -> Vec<String> {
+        let mut group = activity("1", Day::Tue, None);
+        let class = group.sessions[0].clone();
+        group.sessions = rooms
+            .iter()
+            .map(|room| Session {
+                room: (*room).into(),
+                ..class.clone()
+            })
+            .collect();
+        let joined = join_group_parts(vec![group]);
+        joined[0].sessions.iter().map(|s| s.room.clone()).collect()
+    }
+
+    #[test]
+    fn a_class_repeated_per_period_appears_once() {
+        assert_eq!(rooms_of_repeated_class(&["Lab", "Lab"]), ["Lab"]);
+        assert_eq!(rooms_of_repeated_class(&["Lab", ""]), ["Lab"]);
+        assert_eq!(rooms_of_repeated_class(&["", "Lab"]), ["Lab"]);
+        assert_eq!(
+            rooms_of_repeated_class(&["Lab", "Aula", "Lab"]),
+            ["Lab / Aula"]
+        );
+    }
+
+    #[test]
+    fn classes_at_different_times_are_kept_apart() {
+        let mut group = activity("1", Day::Tue, None);
+        let mut longer = group.sessions[0].clone();
+        longer.end += 60;
+        group.sessions.push(longer);
+        assert_eq!(join_group_parts(vec![group.clone()]), [group]);
+    }
+
+    #[test]
+    fn joining_parts_twice_changes_nothing() {
+        let once = join_group_parts(vec![
+            activity("1", Day::Thu, Some(5)),
+            activity("1", Day::Mon, None),
+        ]);
+        assert_eq!(join_group_parts(once.clone()), once);
     }
 
     #[test]

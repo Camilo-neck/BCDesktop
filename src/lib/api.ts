@@ -92,6 +92,7 @@ export const api = {
   saveManualCourse: (course: Course) => call<Library>("library_save_manual", { course }),
   removeCourse: (code: string) => call<Library>("library_remove", { code }),
   setCourseColor: (code: string, color: string) => call<void>("library_set_color", { code, color }),
+  setByActivity: (code: string, byActivity: boolean) => call<void>("library_set_by_activity", { code, byActivity }),
   toggleFavorite: (selection: Selection) => call<boolean>("favorites_toggle", { selection }),
 
   schedules: () => call<Schedule[]>("schedules_list"),
