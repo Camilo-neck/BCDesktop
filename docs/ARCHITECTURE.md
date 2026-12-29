@@ -32,7 +32,7 @@ BetterCampus Desktop tiene tres capas. La interfaz React nunca habla con la red:
 | `sia` | Sesión ADF con el catálogo público del SIA, parsers HTML y operaciones masivas |
 | `scheduler` | Modelo `Schedule`/`Selection` y el generador de horarios |
 | `academic` | Parser de la historia académica y calculadoras de promedio |
-| `curriculum` | Grafo de prerrequisitos, estados según la historia y layout por capas |
+| `curriculum` | Grafo de prerrequisitos, estados según la historia y layout por capas (`curriculum/layout.rs`: columna por la cadena de prerrequisitos más larga, orden que reduce los cruces de flechas) |
 | `integrations` | LosEstudiantes, API de cupos, iCalendar y Google Calendar |
 | `storage` | SQLite: ajustes, biblioteca, horarios, historias, planes y caché |
 | `error` | `Error` con un `kind` para la interfaz y mensajes ya redactados en español |

@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{Condition, CoursePrereqs, Typology};
 
+mod layout;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NodeStatus {
@@ -169,7 +171,7 @@ pub fn build(plan: &[CoursePrereqs], passed: &[String], opts: &Options) -> Graph
         }
     }
 
-    let layers = layout(&mut nodes, &edges, &index);
+    let layers = lay_out(&mut nodes, &edges, &index, courses.len());
     let plan_nodes = nodes.iter().filter(|n| n.status != NodeStatus::External);
     let mut stats = Stats::default();
     for n in plan_nodes {
@@ -192,103 +194,32 @@ pub fn build(plan: &[CoursePrereqs], passed: &[String], opts: &Options) -> Graph
     }
 }
 
-/// Layer = longest prerequisite chain ending at the node; order inside a layer
-/// by a few barycenter sweeps to reduce crossings.
-fn layout(nodes: &mut [Node], edges: &[Edge], index: &HashMap<String, usize>) -> u32 {
-    let n = nodes.len();
-    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
-    let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n];
+/// Give every node its column and its place in it. The first `plan_courses` nodes are the
+/// courses of the plan; the ones after them were only named as a prerequisite.
+fn lay_out(
+    nodes: &mut [Node],
+    edges: &[Edge],
+    index: &HashMap<String, usize>,
+    plan_courses: usize,
+) -> u32 {
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
     for e in edges {
-        if let (Some(&a), Some(&b)) = (index.get(&e.from), index.get(&e.to)) {
-            if !preds[b].contains(&a) {
-                preds[b].push(a);
-                succs[a].push(b);
-            }
+        let pair = (index[&e.from], index[&e.to]);
+        // A course can be listed in two conditions of the same course: one arrow is enough.
+        if !pairs.contains(&pair) {
+            pairs.push(pair);
         }
     }
-
-    // Longest path with cycle protection (the SIA occasionally lists mutual corequisites).
-    let mut layer: Vec<Option<u32>> = vec![None; n];
-    let mut on_stack = vec![false; n];
-    fn depth(
-        v: usize,
-        preds: &[Vec<usize>],
-        layer: &mut [Option<u32>],
-        on_stack: &mut [bool],
-    ) -> u32 {
-        if let Some(l) = layer[v] {
-            return l;
-        }
-        on_stack[v] = true;
-        let mut best = 0;
-        for &p in &preds[v] {
-            if on_stack[p] {
-                continue;
-            }
-            best = best.max(depth(p, preds, layer, on_stack) + 1);
-        }
-        on_stack[v] = false;
-        layer[v] = Some(best);
-        best
+    let arrangement = layout::arrange(&layout::Links {
+        names: nodes.iter().map(|n| n.name.as_str()).collect(),
+        pairs,
+        external: (0..nodes.len()).map(|i| i >= plan_courses).collect(),
+    });
+    for (i, node) in nodes.iter_mut().enumerate() {
+        node.layer = arrangement.layer[i];
+        node.order = arrangement.order[i];
     }
-    for v in 0..n {
-        depth(v, &preds, &mut layer, &mut on_stack);
-    }
-    let layer: Vec<u32> = layer.into_iter().map(|l| l.unwrap_or(0)).collect();
-    let layers = layer.iter().copied().max().map_or(0, |m| m + 1);
-
-    let mut rows: Vec<Vec<usize>> = vec![Vec::new(); layers as usize];
-    let mut ids: Vec<usize> = (0..n).collect();
-    ids.sort_by(|a, b| nodes[*a].name.cmp(&nodes[*b].name));
-    for v in ids {
-        rows[layer[v] as usize].push(v);
-    }
-    let mut pos = vec![0f64; n];
-    let refresh = |rows: &Vec<Vec<usize>>, pos: &mut Vec<f64>| {
-        for r in rows {
-            for (i, v) in r.iter().enumerate() {
-                pos[*v] = i as f64;
-            }
-        }
-    };
-    refresh(&rows, &mut pos);
-    for sweep in 0..6 {
-        let down = sweep % 2 == 0;
-        let order: Vec<usize> = if down {
-            (1..rows.len()).collect()
-        } else {
-            (0..rows.len().saturating_sub(1)).rev().collect()
-        };
-        for r in order {
-            let neigh = if down { &preds } else { &succs };
-            let mut keyed: Vec<(f64, usize)> = rows[r]
-                .iter()
-                .map(|&v| {
-                    let ns: Vec<f64> = neigh[v]
-                        .iter()
-                        .filter(|u| layer[**u] != layer[v])
-                        .map(|u| pos[*u])
-                        .collect();
-                    let key = if ns.is_empty() {
-                        pos[v]
-                    } else {
-                        ns.iter().sum::<f64>() / ns.len() as f64
-                    };
-                    (key, v)
-                })
-                .collect();
-            keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
-            rows[r] = keyed.into_iter().map(|(_, v)| v).collect();
-            refresh(&rows, &mut pos);
-        }
-    }
-    for r in &rows {
-        for (i, v) in r.iter().enumerate() {
-            nodes[*v].layer = layer[*v];
-            nodes[*v].order = i as u32;
-        }
-    }
-    layers
+    arrangement.layers
 }
 
 #[cfg(test)]
@@ -344,6 +275,106 @@ mod tests {
             },
         );
         assert!(hidden.nodes.iter().all(|n| n.code != "X"));
+    }
+
+    fn real_plan() -> Vec<CoursePrereqs> {
+        serde_json::from_str(include_str!("../../tests/fixtures/plan_prereqs.json"))
+            .expect("the saved plan is valid JSON")
+    }
+
+    fn with_external(shown: bool) -> Options {
+        Options {
+            hide_external: !shown,
+            ..Default::default()
+        }
+    }
+
+    /// Where a card is drawn, in column and row units. Short columns are centered, as on screen.
+    fn card_points(g: &Graph) -> HashMap<&str, (f64, f64)> {
+        let mut tallest = 0;
+        let mut height: HashMap<u32, u32> = HashMap::new();
+        for n in &g.nodes {
+            let h = height.entry(n.layer).or_default();
+            *h = (*h).max(n.order + 1);
+            tallest = tallest.max(*h);
+        }
+        g.nodes
+            .iter()
+            .map(|n| {
+                let offset = f64::from(tallest - height[&n.layer]) / 2.0;
+                let point = (f64::from(n.layer), f64::from(n.order) + offset);
+                (n.code.as_str(), point)
+            })
+            .collect()
+    }
+
+    fn segments_cross(a: ((f64, f64), (f64, f64)), b: ((f64, f64), (f64, f64))) -> bool {
+        let side = |p: (f64, f64), q: (f64, f64), r: (f64, f64)| {
+            (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)
+        };
+        side(a.0, a.1, b.0) * side(a.0, a.1, b.1) < 0.0
+            && side(b.0, b.1, a.0) * side(b.0, b.1, a.1) < 0.0
+    }
+
+    /// Pairs of arrows that cross when each one is drawn straight between its two cards.
+    fn arrow_crossings(g: &Graph) -> usize {
+        let at = card_points(g);
+        let lines: Vec<_> = g
+            .edges
+            .iter()
+            .map(|e| (at[e.from.as_str()], at[e.to.as_str()]))
+            .collect();
+        let mut crossings = 0;
+        for (i, a) in lines.iter().enumerate() {
+            crossings += lines[i + 1..]
+                .iter()
+                .filter(|b| segments_cross(*a, **b))
+                .count();
+        }
+        crossings
+    }
+
+    /// The ordering this one replaced crossed 150 arrows on the saved plan, and 1178 with the
+    /// external courses shown. It now crosses 100 and 529; the limits leave room for ties
+    /// broken differently, not for a worse ordering.
+    const MAX_CROSSINGS_PLAN_ONLY: usize = 110;
+    const MAX_CROSSINGS_WITH_EXTERNAL: usize = 560;
+    /// External courses used to fill the first column with 46 cards.
+    const MAX_CARDS_IN_A_COLUMN: u32 = 25;
+
+    #[test]
+    fn the_real_plan_crosses_fewer_arrows() {
+        let plan_only = build(&real_plan(), &[], &with_external(false));
+        let everything = build(&real_plan(), &[], &with_external(true));
+        assert!(arrow_crossings(&plan_only) <= MAX_CROSSINGS_PLAN_ONLY);
+        assert!(arrow_crossings(&everything) <= MAX_CROSSINGS_WITH_EXTERNAL);
+    }
+
+    #[test]
+    fn external_courses_do_not_pile_up_in_one_column() {
+        let g = build(&real_plan(), &[], &with_external(true));
+        let tallest = g.nodes.iter().map(|n| n.order + 1).max();
+        assert!(tallest.is_some_and(|cards| cards <= MAX_CARDS_IN_A_COLUMN));
+    }
+
+    #[test]
+    fn every_card_has_a_place_of_its_own() {
+        let g = build(&real_plan(), &[], &with_external(true));
+        let places: HashSet<(u32, u32)> = g.nodes.iter().map(|n| (n.layer, n.order)).collect();
+        assert_eq!(places.len(), g.nodes.len());
+        assert!(g.nodes.iter().all(|n| n.layer < g.layers));
+    }
+
+    #[test]
+    fn the_same_plan_always_gives_the_same_drawing() {
+        let places = || -> Vec<(String, u32, u32)> {
+            build(&real_plan(), &[], &with_external(true))
+                .nodes
+                .into_iter()
+                .map(|n| (n.code, n.layer, n.order))
+                .collect()
+        };
+        assert_eq!(places(), places());
     }
 
     #[test]
