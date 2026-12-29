@@ -1,6 +1,6 @@
 // Typed wrappers over the Tauri commands in src-tauri/src/commands.
 import { invoke } from "@tauri-apps/api/core";
-import { commandLogEntry } from "./diagnostics";
+import { commandLogEntry, type CommandTiming } from "./diagnostics";
 import { useUi } from "./store";
 import type {
   AppInfo,
@@ -42,6 +42,14 @@ const LONG_TASKS: Partial<Record<string, Progress["task"]>> = {
   google_export: "google",
 };
 
+/** Commands that stay open while the student acts outside the app: a save dialog, the Google sign-in page. */
+const USER_WAIT_COMMANDS = new Set(["diagnostics_export", "google_connect"]);
+
+function commandTiming(cmd: string): CommandTiming {
+  if (USER_WAIT_COMMANDS.has(cmd)) return "user_wait";
+  return cmd in LONG_TASKS ? "long_task" : "work";
+}
+
 export const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 /** Remove the indicator if it still shows the starting state of `task` (no event ever arrived). */
@@ -71,7 +79,7 @@ export function logClient(level: ClientLogLevel, message: string) {
 
 /** Write down how `cmd` ended when it failed or took long. Every command passes through here. */
 function logOutcome(cmd: string, startedAt: number, failure?: CoreError) {
-  const entry = commandLogEntry(cmd, performance.now() - startedAt, cmd in LONG_TASKS, failure);
+  const entry = commandLogEntry(cmd, performance.now() - startedAt, commandTiming(cmd), failure);
   if (entry) logClient(entry.level, entry.message);
 }
 
