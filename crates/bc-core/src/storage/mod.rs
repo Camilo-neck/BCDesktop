@@ -72,6 +72,15 @@ pub struct StoredPlan {
     pub fetched_at: DateTime<Utc>,
 }
 
+/// How much the student has stored, without reading any of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DataCounts {
+    pub courses: u32,
+    pub schedules: u32,
+    pub plans: u32,
+    pub histories: u32,
+}
+
 pub struct Db {
     conn: Connection,
 }
@@ -126,6 +135,21 @@ impl Db {
         Ok(self
             .conn
             .pragma_query_value(None, "user_version", |r| r.get(0))?)
+    }
+
+    /// Rows per table, counted without parsing them: it still answers when a stored document is damaged.
+    pub fn data_counts(&self) -> Result<DataCounts> {
+        let count = |table: &str| -> Result<u32> {
+            Ok(self
+                .conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))?)
+        };
+        Ok(DataCounts {
+            courses: count("courses")?,
+            schedules: count("schedules")?,
+            plans: count("prereqs")?,
+            histories: count("histories")?,
+        })
     }
 
     // ------------------------------------------------------------- settings
@@ -510,6 +534,29 @@ mod tests {
             source: CourseSource::Sia,
             career: None,
         }
+    }
+
+    #[test]
+    fn data_counts_work_on_rows_that_cannot_be_parsed() {
+        let mut db = Db::in_memory().unwrap();
+        db.upsert_courses(&[course("1000001"), course("1000002")])
+            .unwrap();
+        db.conn
+            .execute(
+                "UPDATE courses SET data = 'not json' WHERE code = '1000001'",
+                [],
+            )
+            .unwrap();
+        assert!(db.library().is_err());
+        assert_eq!(
+            db.data_counts().unwrap(),
+            DataCounts {
+                courses: 2,
+                schedules: 0,
+                plans: 0,
+                histories: 0,
+            }
+        );
     }
 
     #[test]

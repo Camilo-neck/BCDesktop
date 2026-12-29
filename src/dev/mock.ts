@@ -91,6 +91,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   settings_set: (a) => void (settings[a.key] = a.value),
   cache_clear: () => 12,
   data_reset: () => undefined,
+  diagnostics_export: () => "~/Documentos/bettercampus-diagnostico.txt",
   // The browser has no log file: show the line where a developer looks.
   diagnostics_log: (a) => console[a.level as ClientLogLevel](`[log] ${a.message}`),
   catalog_levels: () => catalog.levels,

@@ -102,6 +102,8 @@ export const api = {
   setSetting: (key: string, value: unknown) => call<void>("settings_set", { key, value }),
   clearCache: () => call<number>("cache_clear"),
   resetData: (includeSettings: boolean) => call<void>("data_reset", { includeSettings }),
+  /** Resolves to the path of the saved report, or `null` when the save dialog was closed. */
+  exportDiagnostics: () => call<string | null>("diagnostics_export"),
 
   levels: (force = false) => call<DropdownOption[]>("catalog_levels", { force }),
   campuses: (level: string, force = false) => call<DropdownOption[]>("catalog_campuses", { level, force }),

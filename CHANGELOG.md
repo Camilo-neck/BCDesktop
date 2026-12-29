@@ -4,6 +4,11 @@ Todos los cambios relevantes del proyecto. El formato sigue [Keep a Changelog](h
 
 ## [Sin publicar]
 
+### Agregado
+
+- «Exportar diagnóstico», en Ajustes, guarda un archivo con la versión, el estado de la app y los errores recientes, para adjuntarlo cuando reportes un problema. No incluye tu historia académica ni tus notas, y no se envía a ningún lado: tú decides a quién dárselo.
+- La app anota en un registro local los comandos que fallan, los errores de la interfaz y los cierres inesperados. Antes un fallo se mostraba un momento y no quedaba en ninguna parte.
+
 ### Corregido
 
 - Las asignaturas que el SIA divide en actividades (taller, magistral, laboratorio), como las Físicas, muestran cada grupo una sola vez y con todas sus clases. Antes, cada actividad aparecía como un grupo distinto y el horario, el generador y las exportaciones solo incluían una parte. Se corrige también en las asignaturas que ya tienes guardadas: revisa tus horarios, porque pueden aparecer choques que antes no se veían, y vuelve a exportarlos si los tienes en un calendario.

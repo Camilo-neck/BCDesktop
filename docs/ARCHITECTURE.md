@@ -93,7 +93,7 @@ Vigencia de la caché: desplegables 7 días, oferta de una carrera 6 horas, rese
 | Historia | `history_parse`, `history_latest`, `history_clear`, `calc_papa_after`, `calc_papi_for`, `calc_max_papa` |
 | Plan | `plans_list`, `plan_fetch`, `plan_delete`, `plan_graph` |
 | Integraciones | `professor_lookup`, `stats_inscriptions`, `export_ics`, `google_status`, `google_connect`, `google_disconnect`, `google_export` |
-| Diagnóstico | `diagnostics_log` |
+| Diagnóstico | `diagnostics_log`, `diagnostics_export` |
 
 Las tareas largas emiten el evento `bc://progress` con `{ task, done, total, current }`. La interfaz lo muestra en el indicador flotante, y `sia_cancel` lo detiene entre peticiones.
 
@@ -118,6 +118,8 @@ El archivo se archiva al llegar a 200 KB y se conserva un archivo anterior. Qué
 - **SIA**: sesiones que se reabren, filas que abren otra asignatura y asignaturas que no se pudieron descargar.
 
 La interfaz escribe con `diagnostics_log`, que deja cada mensaje en una sola línea de longitud acotada (`bc_core::diagnostics`). El módulo de cookies se registra solo desde advertencias: en nivel de depuración escribe los identificadores de sesión del SIA.
+
+«Exportar diagnóstico», en Ajustes, llama a `diagnostics_export`: guarda un archivo de texto con la versión, el sistema, la versión del esquema, cuántas asignaturas, horarios y planes hay, si hay una historia cargada, y las últimas 400 líneas del registro, con la carpeta personal cambiada por `~`. No incluye la historia, las notas ni la cuenta de Google. El diálogo de guardar se abre desde Rust: el comando no recibe una ruta de la interfaz. Nada se envía: el estudiante decide a quién le da el archivo.
 
 ## Interfaz
 

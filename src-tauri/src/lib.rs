@@ -2,10 +2,12 @@ mod commands;
 mod state;
 
 use tauri::Manager;
-use tauri_plugin_log::RotationStrategy;
+use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
 
 use commands::*;
 
+/// Name of the log file, without extension, in the system's log folder.
+pub(crate) const LOG_FILE_NAME: &str = "BetterCampus";
 /// Size at which the log file is archived and a new one starts.
 const LOG_MAX_BYTES: u128 = 200_000;
 /// Archived log files kept next to the current one.
@@ -61,6 +63,12 @@ pub fn run() {
                 // The default deletes the whole log when it fills up, and the failure being
                 // looked for with it.
                 .rotation_strategy(RotationStrategy::KeepSome(LOG_ARCHIVES))
+                .targets([
+                    Target::new(TargetKind::Stdout),
+                    Target::new(TargetKind::LogDir {
+                        file_name: Some(LOG_FILE_NAME.into()),
+                    }),
+                ])
                 .build(),
         )
         .plugin(tauri_plugin_opener::init())
@@ -129,6 +137,7 @@ pub fn run() {
             integrations::google_disconnect,
             integrations::google_export,
             diagnostics::diagnostics_log,
+            diagnostics::diagnostics_export,
         ])
         .run(tauri::generate_context!())
         .expect("error while running BetterCampus");
