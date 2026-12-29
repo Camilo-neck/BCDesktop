@@ -6,7 +6,7 @@ import coursesFixture from "./fixtures/courses.json";
 import graphFixture from "./fixtures/graph.json";
 import historyFixture from "./fixtures/history.json";
 import { PALETTE } from "@/lib/palette";
-import type { AcademicHistory, Course, CurriculumGraph, GenerateRequest, GenerateResult, Library, Schedule, Selection } from "@/lib/types";
+import type { AcademicHistory, ClientLogLevel, Course, CurriculumGraph, GenerateRequest, GenerateResult, Library, Schedule, Selection } from "@/lib/types";
 import { groupsCollide } from "@/lib/utils";
 import { useUi } from "@/lib/store";
 import type { UpdateHandle } from "@/lib/updater";
@@ -91,6 +91,8 @@ const handlers: Record<string, (a: Args) => unknown> = {
   settings_set: (a) => void (settings[a.key] = a.value),
   cache_clear: () => 12,
   data_reset: () => undefined,
+  // The browser has no log file: show the line where a developer looks.
+  diagnostics_log: (a) => console[a.level as ClientLogLevel](`[log] ${a.message}`),
   catalog_levels: () => catalog.levels,
   catalog_campuses: () => catalog.campuses,
   catalog_faculties: () => catalog.faculties,

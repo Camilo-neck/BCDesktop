@@ -93,10 +93,31 @@ Vigencia de la caché: desplegables 7 días, oferta de una carrera 6 horas, rese
 | Historia | `history_parse`, `history_latest`, `history_clear`, `calc_papa_after`, `calc_papi_for`, `calc_max_papa` |
 | Plan | `plans_list`, `plan_fetch`, `plan_delete`, `plan_graph` |
 | Integraciones | `professor_lookup`, `stats_inscriptions`, `export_ics`, `google_status`, `google_connect`, `google_disconnect`, `google_export` |
+| Diagnóstico | `diagnostics_log` |
 
 Las tareas largas emiten el evento `bc://progress` con `{ task, done, total, current }`. La interfaz lo muestra en el indicador flotante, y `sia_cancel` lo detiene entre peticiones.
 
 `settings_get` y `settings_set` solo aceptan las claves públicas listadas en `commands/system.rs`; los tokens y los datos internos no son accesibles desde la interfaz. Las credenciales de Google y la URL de la API de cupos no son ajustes: se leen de variables de entorno al compilar (`state.rs`).
+
+## Registro
+
+La app escribe un registro de texto con `tauri-plugin-log`, en la carpeta de registros del sistema. Nunca sale del equipo.
+
+| Sistema | Carpeta |
+| --- | --- |
+| Linux | `~/.local/share/co.com.bettercampus.desktop/logs/` |
+| macOS | `~/Library/Logs/co.com.bettercampus.desktop/` |
+| Windows | `%LOCALAPPDATA%\co.com.bettercampus.desktop\logs\` |
+
+El archivo se archiva al llegar a 200 KB y se conserva un archivo anterior. Qué se escribe:
+
+- **Inicio de sesión**: versión, sistema y versión del esquema de la base. Si la base no abre, el motivo.
+- **Pánicos**: mensaje y ubicación. Las versiones publicadas terminan el proceso al entrar en pánico, y sin esto no dejarían rastro.
+- **Comandos**: `call()` en `lib/api.ts` es el único punto por donde pasan todos. Escribe los que fallan (nombre, `kind`, mensaje y duración) y la duración de las tareas largas y de los que tardan más de un segundo. Nunca los argumentos ni los resultados. Las tareas canceladas no se escriben.
+- **Interfaz**: los errores que nadie capturó (`lib/diagnostics.ts`) y los fallos del actualizador.
+- **SIA**: sesiones que se reabren, filas que abren otra asignatura y asignaturas que no se pudieron descargar.
+
+La interfaz escribe con `diagnostics_log`, que deja cada mensaje en una sola línea de longitud acotada (`bc_core::diagnostics`). El módulo de cookies se registra solo desde advertencias: en nivel de depuración escribe los identificadores de sesión del SIA.
 
 ## Interfaz
 

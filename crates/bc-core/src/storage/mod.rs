@@ -121,6 +121,13 @@ impl Db {
         Ok(Db { conn })
     }
 
+    /// Number of migrations applied to this database.
+    pub fn schema_version(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))?)
+    }
+
     // ------------------------------------------------------------- settings
 
     pub fn settings(&self) -> Result<serde_json::Map<String, Value>> {
@@ -503,6 +510,12 @@ mod tests {
             source: CourseSource::Sia,
             career: None,
         }
+    }
+
+    #[test]
+    fn a_new_database_has_every_migration_applied() {
+        let db = Db::in_memory().unwrap();
+        assert_eq!(db.schema_version().unwrap(), MIGRATIONS.len() as i64);
     }
 
     #[test]

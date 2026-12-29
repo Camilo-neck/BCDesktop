@@ -21,6 +21,20 @@ fn log_panics() {
     }));
 }
 
+/// Open every session in the log with what wrote it, so a report says which version it is about.
+fn log_session_start(state: &state::AppState) {
+    let schema = state
+        .db()
+        .schema_version()
+        .map_or_else(|e| format!("unknown ({e})"), |v| v.to_string());
+    log::info!(
+        "BetterCampus {} on {} {}, database schema {schema}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    );
+}
+
 pub fn run() {
     log_panics();
     let builder = tauri::Builder::default()
@@ -62,7 +76,12 @@ pub fn run() {
     builder
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
-            let state = state::AppState::new(dir).map_err(|e| e.to_string())?;
+            let state = state::AppState::new(dir).map_err(|e| {
+                // The window never opens after this, so the log is the only place that says why.
+                log::error!("the app data could not be opened: {e}");
+                e.to_string()
+            })?;
+            log_session_start(&state);
             app.manage(state);
             Ok(())
         })
@@ -109,6 +128,7 @@ pub fn run() {
             integrations::google_connect,
             integrations::google_disconnect,
             integrations::google_export,
+            diagnostics::diagnostics_log,
         ])
         .run(tauri::generate_context!())
         .expect("error while running BetterCampus");

@@ -72,10 +72,13 @@ async fn fetch_into_library(
                 report.updated.push(code);
                 ok.push(c);
             }
-            Err(e) => report.failed.push(FetchFailure {
-                code,
-                message: e.to_string(),
-            }),
+            Err(e) => {
+                log::warn!("course {code} was not downloaded ({}): {e}", e.kind());
+                report.failed.push(FetchFailure {
+                    code,
+                    message: e.to_string(),
+                });
+            }
         }
     }
     state.db().upsert_courses(&ok)?;
