@@ -2,10 +2,27 @@ mod commands;
 mod state;
 
 use tauri::Manager;
+use tauri_plugin_log::RotationStrategy;
 
 use commands::*;
 
+/// Size at which the log file is archived and a new one starts.
+const LOG_MAX_BYTES: u128 = 200_000;
+/// Archived log files kept next to the current one.
+const LOG_ARCHIVES: usize = 1;
+
+/// Write a panic to the log before the process ends: release builds abort on panic, so nothing
+/// else records it.
+fn log_panics() {
+    let report_to_stderr = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        log::error!("{panic}");
+        report_to_stderr(panic);
+    }));
+}
+
 pub fn run() {
+    log_panics();
     let builder = tauri::Builder::default()
         // Must be registered first: a second launch focuses the running window and exits.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -24,6 +41,12 @@ pub fn run() {
                 })
                 .level_for("html5ever", log::LevelFilter::Warn)
                 .level_for("selectors", log::LevelFilter::Warn)
+                // At debug level it prints every cookie the SIA sets, session ids included.
+                .level_for("cookie_store", log::LevelFilter::Warn)
+                .max_file_size(LOG_MAX_BYTES)
+                // The default deletes the whole log when it fills up, and the failure being
+                // looked for with it.
+                .rotation_strategy(RotationStrategy::KeepSome(LOG_ARCHIVES))
                 .build(),
         )
         .plugin(tauri_plugin_opener::init())
