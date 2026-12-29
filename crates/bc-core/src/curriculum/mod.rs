@@ -33,7 +33,9 @@ pub struct Node {
     pub credits: u8,
     pub typology: Typology,
     pub status: NodeStatus,
+    /// Column, from the left.
     pub layer: u32,
+    /// Slot in the column, from the top. Long arrows take slots too (see [`Edge::route`]).
     pub order: u32,
     pub conditions: Vec<Condition>,
     /// Codes of plan courses that list this one as a prerequisite.
@@ -49,6 +51,10 @@ pub struct Edge {
     pub condition: u32,
     /// True when the target needs every course of the condition.
     pub all: bool,
+    /// Slot the arrow takes in each column strictly between its two courses, so it can be
+    /// drawn between the cards. Empty when the columns are neighbours, and for the rare
+    /// arrow that points backwards.
+    pub route: Vec<u32>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -162,6 +168,7 @@ pub fn build(plan: &[CoursePrereqs], passed: &[String], opts: &Options) -> Graph
                     kind: cond.kind.clone(),
                     condition: cond.number,
                     all: cond.all,
+                    route: Vec::new(),
                 });
                 let i = index[&p.code];
                 if !nodes[i].unlocks.contains(&c.code) {
@@ -171,7 +178,7 @@ pub fn build(plan: &[CoursePrereqs], passed: &[String], opts: &Options) -> Graph
         }
     }
 
-    let layers = lay_out(&mut nodes, &edges, &index, courses.len());
+    let layers = lay_out(&mut nodes, &mut edges, &index, courses.len());
     let plan_nodes = nodes.iter().filter(|n| n.status != NodeStatus::External);
     let mut stats = Stats::default();
     for n in plan_nodes {
@@ -194,19 +201,22 @@ pub fn build(plan: &[CoursePrereqs], passed: &[String], opts: &Options) -> Graph
     }
 }
 
-/// Give every node its column and its place in it. The first `plan_courses` nodes are the
-/// courses of the plan; the ones after them were only named as a prerequisite.
+/// Give every node its column and slot, and every arrow its route. The first `plan_courses`
+/// nodes are the courses of the plan; the ones after them were only named as a prerequisite.
 fn lay_out(
     nodes: &mut [Node],
-    edges: &[Edge],
+    edges: &mut [Edge],
     index: &HashMap<String, usize>,
     plan_courses: usize,
 ) -> u32 {
+    // A course can be listed in two conditions of the same course: both arrows share a route.
     let mut pairs: Vec<(usize, usize)> = Vec::new();
-    for e in edges {
+    let mut pair_of_edge: Vec<usize> = Vec::with_capacity(edges.len());
+    for e in edges.iter() {
         let pair = (index[&e.from], index[&e.to]);
-        // A course can be listed in two conditions of the same course: one arrow is enough.
-        if !pairs.contains(&pair) {
+        let known = pairs.iter().position(|p| *p == pair);
+        pair_of_edge.push(known.unwrap_or(pairs.len()));
+        if known.is_none() {
             pairs.push(pair);
         }
     }
@@ -218,6 +228,9 @@ fn lay_out(
     for (i, node) in nodes.iter_mut().enumerate() {
         node.layer = arrangement.layer[i];
         node.order = arrangement.order[i];
+    }
+    for (edge, pair) in edges.iter_mut().zip(pair_of_edge) {
+        edge.route = arrangement.routes[pair].clone();
     }
     arrangement.layers
 }
@@ -289,58 +302,60 @@ mod tests {
         }
     }
 
-    /// Where a card is drawn, in column and row units. Short columns are centered, as on screen.
-    fn card_points(g: &Graph) -> HashMap<&str, (f64, f64)> {
-        let mut tallest = 0;
-        let mut height: HashMap<u32, u32> = HashMap::new();
-        for n in &g.nodes {
-            let h = height.entry(n.layer).or_default();
-            *h = (*h).max(n.order + 1);
-            tallest = tallest.max(*h);
+    /// A column and a slot in it.
+    type Place = (u32, u32);
+
+    /// The places an arrow goes through: its first card, one slot per column it skips, and
+    /// its last card. An arrow that points backwards is drawn around the cards and has none.
+    fn arrow_places(g: &Graph, e: &Edge) -> Vec<Place> {
+        let card = |code: &str| {
+            let n = g.nodes.iter().find(|n| n.code == code);
+            n.map(|n| (n.layer, n.order))
+                .expect("an arrow joins two cards")
+        };
+        let (from, to) = (card(&e.from), card(&e.to));
+        if to.0 <= from.0 {
+            return Vec::new();
         }
-        g.nodes
-            .iter()
-            .map(|n| {
-                let offset = f64::from(tallest - height[&n.layer]) / 2.0;
-                let point = (f64::from(n.layer), f64::from(n.order) + offset);
-                (n.code.as_str(), point)
-            })
+        let lanes = (from.0 + 1..).zip(e.route.iter().copied());
+        std::iter::once(from)
+            .chain(lanes)
+            .chain(std::iter::once(to))
             .collect()
     }
 
-    fn segments_cross(a: ((f64, f64), (f64, f64)), b: ((f64, f64), (f64, f64))) -> bool {
-        let side = |p: (f64, f64), q: (f64, f64), r: (f64, f64)| {
-            (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)
-        };
-        side(a.0, a.1, b.0) * side(a.0, a.1, b.1) < 0.0
-            && side(b.0, b.1, a.0) * side(b.0, b.1, a.1) < 0.0
-    }
-
-    /// Pairs of arrows that cross when each one is drawn straight between its two cards.
+    /// Stretches of arrow between two neighbouring columns cross when one starts above the
+    /// other and ends below it.
     fn arrow_crossings(g: &Graph) -> usize {
-        let at = card_points(g);
-        let lines: Vec<_> = g
+        let mut stretches: Vec<(Place, Place)> = g
             .edges
             .iter()
-            .map(|e| (at[e.from.as_str()], at[e.to.as_str()]))
+            .flat_map(|e| {
+                let places = arrow_places(g, e);
+                let next = places.clone().into_iter().skip(1);
+                places.into_iter().zip(next).collect::<Vec<_>>()
+            })
             .collect();
+        // Two conditions can ask for the same course: their arrows are drawn as one.
+        stretches.sort_unstable();
+        stretches.dedup();
+        let cross = |a: &(Place, Place), b: &(Place, Place)| {
+            a.0 .0 == b.0 .0 && (a.0 .1 < b.0 .1) != (a.1 .1 < b.1 .1) && a.0 != b.0 && a.1 != b.1
+        };
         let mut crossings = 0;
-        for (i, a) in lines.iter().enumerate() {
-            crossings += lines[i + 1..]
-                .iter()
-                .filter(|b| segments_cross(*a, **b))
-                .count();
+        for (i, a) in stretches.iter().enumerate() {
+            crossings += stretches[i + 1..].iter().filter(|b| cross(a, b)).count();
         }
         crossings
     }
 
-    /// The ordering this one replaced crossed 150 arrows on the saved plan, and 1178 with the
-    /// external courses shown. It now crosses 100 and 529; the limits leave room for ties
-    /// broken differently, not for a worse ordering.
-    const MAX_CROSSINGS_PLAN_ONLY: usize = 110;
-    const MAX_CROSSINGS_WITH_EXTERNAL: usize = 560;
+    /// The ordering this one replaced, drawn with straight arrows, crossed 150 times on the
+    /// saved plan and 1178 with the external courses shown. It now crosses 98 and 412; the
+    /// limits leave room for ties broken differently, not for a worse ordering.
+    const MAX_CROSSINGS_PLAN_ONLY: usize = 105;
+    const MAX_CROSSINGS_WITH_EXTERNAL: usize = 440;
     /// External courses used to fill the first column with 46 cards.
-    const MAX_CARDS_IN_A_COLUMN: u32 = 25;
+    const MAX_CARDS_IN_A_COLUMN: usize = 25;
 
     #[test]
     fn the_real_plan_crosses_fewer_arrows() {
@@ -353,28 +368,49 @@ mod tests {
     #[test]
     fn external_courses_do_not_pile_up_in_one_column() {
         let g = build(&real_plan(), &[], &with_external(true));
-        let tallest = g.nodes.iter().map(|n| n.order + 1).max();
-        assert!(tallest.is_some_and(|cards| cards <= MAX_CARDS_IN_A_COLUMN));
+        let mut cards: HashMap<u32, usize> = HashMap::new();
+        for n in &g.nodes {
+            *cards.entry(n.layer).or_default() += 1;
+        }
+        assert!(cards.values().all(|count| *count <= MAX_CARDS_IN_A_COLUMN));
     }
 
     #[test]
-    fn every_card_has_a_place_of_its_own() {
-        let g = build(&real_plan(), &[], &with_external(true));
-        let places: HashSet<(u32, u32)> = g.nodes.iter().map(|n| (n.layer, n.order)).collect();
-        assert_eq!(places.len(), g.nodes.len());
+    fn an_arrow_skips_columns_through_a_slot_no_card_uses() {
+        for shown in [false, true] {
+            assert_arrows_keep_clear_of_cards(&build(&real_plan(), &[], &with_external(shown)));
+        }
+    }
+
+    fn assert_arrows_keep_clear_of_cards(g: &Graph) {
+        let layer = |code: &str| g.nodes.iter().find(|n| n.code == code).map(|n| n.layer);
+        let mut taken: HashSet<Place> = g.nodes.iter().map(|n| (n.layer, n.order)).collect();
+        assert_eq!(taken.len(), g.nodes.len());
         assert!(g.nodes.iter().all(|n| n.layer < g.layers));
+
+        for e in &g.edges {
+            let (from, to) = (layer(&e.from).unwrap(), layer(&e.to).unwrap());
+            assert_eq!(e.route.len() as u32, to - from - 1, "{} → {}", e.from, e.to);
+            for lane in (from + 1..).zip(e.route.iter().copied()) {
+                assert!(taken.insert(lane), "{} → {} shares {lane:?}", e.from, e.to);
+            }
+        }
     }
 
     #[test]
     fn the_same_plan_always_gives_the_same_drawing() {
-        let places = || -> Vec<(String, u32, u32)> {
-            build(&real_plan(), &[], &with_external(true))
-                .nodes
-                .into_iter()
-                .map(|n| (n.code, n.layer, n.order))
+        let drawing = || -> Vec<(String, u32, u32, Vec<Vec<u32>>)> {
+            let g = build(&real_plan(), &[], &with_external(true));
+            let route = |code: &str| -> Vec<Vec<u32>> {
+                let arrows = g.edges.iter().filter(|e| e.from == code);
+                arrows.map(|e| e.route.clone()).collect()
+            };
+            g.nodes
+                .iter()
+                .map(|n| (n.code.clone(), n.layer, n.order, route(&n.code)))
                 .collect()
         };
-        assert_eq!(places(), places());
+        assert_eq!(drawing(), drawing());
     }
 
     #[test]

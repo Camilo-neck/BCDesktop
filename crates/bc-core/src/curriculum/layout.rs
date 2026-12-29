@@ -2,7 +2,8 @@
 //!
 //! A course sits one column after its deepest prerequisite. Inside a column the cards are
 //! ordered to cross as few arrows as possible. An arrow that skips columns gets a waypoint in
-//! every column it passes, so the ordering sees the whole arrow and not only its two ends.
+//! every column it passes, so the ordering sees the whole arrow and not only its two ends,
+//! and the interface can run the arrow between the cards instead of over them.
 
 /// Down-and-up passes over the columns. The best order seen is kept, so more passes never hurt.
 const SWEEPS: usize = 24;
@@ -22,14 +23,18 @@ pub(super) struct Links<'a> {
 pub(super) struct Arrangement {
     /// Column of each course.
     pub layer: Vec<u32>,
-    /// Position of each course among the cards of its column, from the top.
+    /// Slot of each course in its column, from the top. Cards and waypoints share the
+    /// numbering, so a column with a long arrow passing through has a gap for it.
     pub order: Vec<u32>,
+    /// For each pair, the slot its arrow takes in every column strictly between its two
+    /// ends. Empty for neighbouring columns and for an arrow that closes a cycle.
+    pub routes: Vec<Vec<u32>>,
     pub layers: u32,
 }
 
 /// Columns first (longest chain of prerequisites, then external courses moved next to the
-/// course that needs them), then the order inside each column, then the numbers the
-/// interface draws from.
+/// course that needs them), then the order inside each column, then the slot of every card
+/// and waypoint, which is what the interface draws from.
 pub(super) fn arrange(links: &Links) -> Arrangement {
     let count = links.names.len();
     let (preds, succs) = neighbours(count, &links.pairs);
@@ -50,8 +55,15 @@ pub(super) fn arrange(links: &Links) -> Arrangement {
         first.extend(alone);
     }
 
+    let position = positions(&rows, slots.column.len());
+    let slot_of = |slot: &usize| to_u32(position[*slot]);
     Arrangement {
-        order: card_order(&rows, &slots),
+        order: (0..count).map(|card| slot_of(&card)).collect(),
+        routes: slots
+            .lanes
+            .iter()
+            .map(|lane| lane.iter().map(slot_of).collect())
+            .collect(),
         layer: layer.into_iter().map(to_u32).collect(),
         layers: to_u32(layers),
     }
@@ -133,6 +145,8 @@ struct Slots {
     up: Vec<Vec<usize>>,
     /// Slots of the next column this one is joined to.
     down: Vec<Vec<usize>>,
+    /// Waypoints of each pair, from the first column it skips to the last.
+    lanes: Vec<Vec<usize>>,
 }
 
 impl Slots {
@@ -142,19 +156,25 @@ impl Slots {
             column: layer.to_vec(),
             up: vec![Vec::new(); cards],
             down: vec![Vec::new(); cards],
+            lanes: Vec::with_capacity(pairs.len()),
         };
         for &(from, to) in pairs {
             // An arrow that does not go forward closes a cycle. The interface draws it
-            // around the cards, so it takes no part in the ordering.
-            if layer[to] > layer[from] {
-                slots.thread(from, to);
-            }
+            // around the cards, so it takes no part in the ordering and has no waypoints.
+            let lane = if layer[to] > layer[from] {
+                slots.thread(from, to)
+            } else {
+                Vec::new()
+            };
+            slots.lanes.push(lane);
         }
         slots
     }
 
-    /// Join `from` to `to` through one waypoint in each column between them.
-    fn thread(&mut self, from: usize, to: usize) {
+    /// Join `from` to `to` through one waypoint in each column between them, and return
+    /// those waypoints.
+    fn thread(&mut self, from: usize, to: usize) -> Vec<usize> {
+        let mut lane = Vec::new();
         let mut previous = from;
         for column in self.column[from] + 1..self.column[to] {
             let waypoint = self.column.len();
@@ -162,18 +182,16 @@ impl Slots {
             self.up.push(Vec::new());
             self.down.push(Vec::new());
             self.join(previous, waypoint);
+            lane.push(waypoint);
             previous = waypoint;
         }
         self.join(previous, to);
+        lane
     }
 
     fn join(&mut self, upper: usize, lower: usize) {
         self.down[upper].push(lower);
         self.up[lower].push(upper);
-    }
-
-    fn is_card(&self, slot: usize) -> bool {
-        slot < self.cards
     }
 }
 
@@ -343,17 +361,6 @@ fn crossings_between(upper: usize, lower: usize, slots: &Slots, position: &[usiz
         .sum()
 }
 
-fn card_order(rows: &[Vec<usize>], slots: &Slots) -> Vec<u32> {
-    let mut order = vec![0; slots.cards];
-    for row in rows {
-        let cards = row.iter().filter(|slot| slots.is_card(**slot));
-        for (i, card) in cards.enumerate() {
-            order[*card] = to_u32(i);
-        }
-    }
-    order
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,6 +405,26 @@ mod tests {
     }
 
     #[test]
+    fn a_long_arrow_gets_a_slot_in_every_column_it_skips() {
+        // 0 → 1 → 2 → 3, and 0 → 3 over the two middle columns.
+        let a = arrange_pairs(4, &[(0, 1), (1, 2), (2, 3), (0, 3)], &[]);
+        let long = &a.routes[3];
+        assert_eq!(long.len(), 2);
+        // In each middle column the card and the arrow take the two slots, one each.
+        let mut first = [a.order[1], long[0]];
+        let mut second = [a.order[2], long[1]];
+        first.sort_unstable();
+        second.sort_unstable();
+        assert_eq!((first, second), ([0, 1], [0, 1]));
+    }
+
+    #[test]
+    fn an_arrow_between_neighbouring_columns_needs_no_slot() {
+        let a = arrange_pairs(2, &[(0, 1)], &[]);
+        assert_eq!(a.routes, vec![Vec::<u32>::new()]);
+    }
+
+    #[test]
     fn courses_without_arrows_go_last_in_the_first_column() {
         let a = arrange_pairs(4, &[(1, 2)], &[]);
         assert_eq!((a.layer[0], a.layer[3]), (0, 0));
@@ -409,6 +436,7 @@ mod tests {
         let a = arrange_pairs(2, &[(0, 1), (1, 0)], &[]);
         assert_eq!(a.layers, 2);
         assert_ne!(a.layer[0], a.layer[1]);
+        assert!(a.routes.iter().all(Vec::is_empty));
     }
 
     #[test]

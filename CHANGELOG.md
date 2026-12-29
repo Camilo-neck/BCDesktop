@@ -6,7 +6,7 @@ Todos los cambios relevantes del proyecto. El formato sigue [Keep a Changelog](h
 
 ### Cambiado
 
-- El mapa del plan de estudios se lee mejor: las asignaturas se ordenan para que las flechas se crucen menos, y las de otros planes aparecen junto a la asignatura que las pide en lugar de amontonarse en la primera columna.
+- El mapa del plan de estudios se lee mejor: las flechas ya no pasan por encima de las tarjetas (las que saltan varias columnas pasan entre ellas) y se cruzan menos, y las asignaturas de otros planes aparecen junto a la que las pide en lugar de amontonarse en la primera columna.
 
 ### Corregido
 
