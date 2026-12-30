@@ -55,7 +55,7 @@ Detalles a tener en cuenta:
 
 ### Generador
 
-1. Cada grupo candidato se reduce una vez a un `WeekMask`; dos grupos chocan si sus máscaras se intersectan.
+1. Cada grupo candidato se reduce una vez a un `WeekMask`; dos grupos chocan si sus máscaras se intersectan. Los grupos de una materia con la misma máscara cuentan como una sola opción: la representa el mejor según favoritos y cupos, y los demás salen en `alternatives`. Así cada resultado es un horario distinto.
 2. Los filtros (días, franja, bloques personales, cupos, excluidos) se aplican como una máscara de "prohibido". Los grupos fijados ignoran los filtros.
 3. Las materias se ordenan por cantidad de candidatos, de menor a mayor (fail-first).
 4. Búsqueda en profundidad con la unión de máscaras acumulada y dos podas:

@@ -11,7 +11,7 @@ import { resolve, useLibraryIndex, useScheduleEditor } from "@/lib/data";
 import { useSettings } from "@/lib/settings";
 import { useUi } from "@/lib/store";
 import { DAYS, type Day, type GeneratedSchedule, type GenerateResult, type TimeOfDay } from "@/lib/types";
-import { cn, DAY_SHORT, hhmm } from "@/lib/utils";
+import { cn, DAY_SHORT, groupTag, hhmm } from "@/lib/utils";
 import { eventsFrom, WeekGrid } from "./WeekGrid";
 
 const WEIGHTS = [
@@ -278,6 +278,11 @@ const GeneratedOption = memo(function GeneratedOption({
   const previewed = useUi((st) => st.preview === s.selections);
   const events = useMemo(() => eventsFrom(resolve(index, s.selections)), [index, s.selections]);
   const nameOf = (code: string) => index.byCode.get(code)?.course.name ?? code;
+  const alternatives = s.selections
+    .map(({ courseCode }) => ({ courseCode, groups: s.alternatives.filter((a) => a.courseCode === courseCode).map((a) => groupTag(a.groupId)) }))
+    .filter((a) => a.groups.length > 0)
+    .map((a) => `${nameOf(a.courseCode)} ${a.groups.join(", ")}`)
+    .join(" · ");
 
   return (
     <div
@@ -307,6 +312,11 @@ const GeneratedOption = memo(function GeneratedOption({
         <WeekGrid compact events={events} days={PREVIEW_DAYS} hours={[Math.floor(s.metrics.earliest / 60), Math.ceil(s.metrics.latest / 60)]} />
       </div>
       {s.omitted.length > 0 && <p className="mt-2 text-[11.5px] text-on-surface-variant">Sin: {s.omitted.map(nameOf).join(", ")}</p>}
+      {alternatives && (
+        <Tooltip content={alternatives}>
+          <p className="mt-2 line-clamp-2 text-[11.5px] text-on-surface-variant">Otros grupos a las mismas horas: {alternatives}</p>
+        </Tooltip>
+      )}
       <div className="mt-2 flex gap-1.5">
         <Button size="sm" className="flex-1" onClick={() => onApply(s)}>
           <CalendarCheck2 /> Aplicar

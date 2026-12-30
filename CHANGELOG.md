@@ -7,6 +7,7 @@ Todos los cambios relevantes del proyecto. El formato sigue [Keep a Changelog](h
 ### Cambiado
 
 - El mapa del plan de estudios se lee mejor: las flechas ya no pasan por encima de las tarjetas (las que saltan varias columnas pasan entre ellas) y se cruzan menos, y las asignaturas de otros planes aparecen junto a la que las pide en lugar de amontonarse en la primera columna.
+- El generador ya no repite el mismo horario con grupos distintos: cada opción es una semana diferente e indica qué otros grupos se dictan a las mismas horas. También es más rápido cuando las asignaturas tienen muchos grupos.
 
 ### Corregido
 

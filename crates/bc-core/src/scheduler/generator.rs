@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -56,6 +56,8 @@ pub struct GeneratedSchedule {
     pub selections: Vec<Selection>,
     /// Courses left out of this schedule (only when not all of them fit).
     pub omitted: Vec<String>,
+    /// Other groups that meet at exactly the same times as a chosen one, best first.
+    pub alternatives: Vec<Selection>,
     pub score: f64,
     pub metrics: Metrics,
 }
@@ -81,8 +83,11 @@ pub struct GenerateResult {
     pub truncated: bool,
 }
 
+/// A week the course can take, with the group that offers it best.
 struct Candidate {
     group_id: String,
+    /// The other groups with this same week, best first.
+    alternatives: Vec<String>,
     mask: WeekMask,
     /// Busy days and busy slots per day of `mask`.
     days: u8,
@@ -155,6 +160,28 @@ fn empty_reason(course: &Course, locked: Option<&Selection>, mut filters: Vec<&s
     format!("Ningún grupo cumple los filtros ({})", filters.join(", "))
 }
 
+/// Keep one candidate per distinct week. Groups with the same week only differ in spots and
+/// favorites, whose cost adds to the score on its own, so the cheapest one is in every best
+/// schedule the others could be in; searching them all would fill the results with copies.
+fn merge_equal_weeks(mut candidates: Vec<Candidate>, prefs: &Preferences) -> Vec<Candidate> {
+    let cost = |c: &Candidate| {
+        prefs.spots * c.spot_penalty - if c.favorite { FAVORITE_BONUS } else { 0.0 }
+    };
+    candidates.sort_by(|a, b| cost(a).total_cmp(&cost(b)));
+    let mut position: HashMap<WeekMask, usize> = HashMap::new();
+    let mut merged: Vec<Candidate> = Vec::new();
+    for c in candidates {
+        match position.get(&c.mask) {
+            Some(&i) => merged[i].alternatives.push(c.group_id),
+            None => {
+                position.insert(c.mask, merged.len());
+                merged.push(c);
+            }
+        }
+    }
+    merged
+}
+
 fn build_slots(req: &GenerateRequest) -> (Vec<Slot>, Vec<Unschedulable>) {
     let c = &req.constraints;
     let forbidden = forbidden_mask(c);
@@ -209,6 +236,7 @@ fn build_slots(req: &GenerateRequest) -> (Vec<Slot>, Vec<Unschedulable>) {
                 let mask = WeekMask::from_sessions(&g.sessions);
                 Candidate {
                     group_id: g.id.clone(),
+                    alternatives: Vec::new(),
                     mask,
                     days: mask.days(),
                     day_slots: mask.busy_slots_per_day(),
@@ -242,7 +270,7 @@ fn build_slots(req: &GenerateRequest) -> (Vec<Slot>, Vec<Unschedulable>) {
         slots.push(Slot {
             code: course.code.clone(),
             credits: course.credits as u32,
-            candidates,
+            candidates: merge_equal_weeks(candidates, &req.preferences),
             locked: locked.is_some(),
         });
     }
@@ -462,19 +490,25 @@ impl Search<'_> {
     /// The full result for the current choice, copying the course and group ids it lists.
     fn schedule(&self, score: f64, metrics: Metrics) -> GeneratedSchedule {
         let mut selections = Vec::new();
+        let mut alternatives = Vec::new();
         let mut omitted = Vec::new();
         for (slot, pick) in self.slots.iter().zip(&self.chosen) {
-            match pick {
-                Some(i) => selections.push(Selection {
-                    course_code: slot.code.clone(),
-                    group_id: slot.candidates[*i].group_id.clone(),
-                }),
-                None => omitted.push(slot.code.clone()),
-            }
+            let Some(i) = pick else {
+                omitted.push(slot.code.clone());
+                continue;
+            };
+            let candidate = &slot.candidates[*i];
+            let select = |group_id: &String| Selection {
+                course_code: slot.code.clone(),
+                group_id: group_id.clone(),
+            };
+            selections.push(select(&candidate.group_id));
+            alternatives.extend(candidate.alternatives.iter().map(select));
         }
         GeneratedSchedule {
             selections,
             omitted,
+            alternatives,
             score,
             metrics,
         }
@@ -888,6 +922,55 @@ mod tests {
         assert_eq!(out.explored, CLOCK_INTERVAL);
     }
 
+    #[test]
+    fn groups_that_meet_at_the_same_times_are_one_option() {
+        let monday = [(Day::Mon, 7, 9)];
+        let mut r = req(vec![course(
+            "A",
+            3,
+            vec![
+                group("1", &monday, Some(2)),
+                group("2", &[(Day::Tue, 7, 9)], Some(30)),
+                group("3", &monday, Some(30)),
+                group("4", &monday, Some(10)),
+            ],
+        )]);
+        let monday_option = |r: &GenerateRequest| {
+            let out = generate(r);
+            assert_eq!(out.schedules.len(), 2);
+            let is_tuesday = |s: &&GeneratedSchedule| s.selections != [lock("A", "2")];
+            out.schedules.iter().find(is_tuesday).cloned().unwrap()
+        };
+
+        // The group with the most spots stands for the rest.
+        let option = monday_option(&r);
+        assert_eq!(option.selections, [lock("A", "3")]);
+        assert_eq!(option.alternatives, [lock("A", "4"), lock("A", "1")]);
+
+        r.preferences.favorites = vec![lock("A", "1")];
+        let option = monday_option(&r);
+        assert_eq!(option.selections, [lock("A", "1")]);
+        assert_eq!(option.metrics.favorites, 1);
+
+        // A locked group is the student's choice: no alternatives to it.
+        r.constraints.locked = vec![lock("A", "4")];
+        let out = generate(&r);
+        assert_eq!(out.schedules.len(), 1);
+        assert!(out.schedules[0].alternatives.is_empty());
+    }
+
+    #[test]
+    fn filtered_out_groups_are_not_alternatives() {
+        let monday = [(Day::Mon, 7, 9)];
+        let mut r = req(vec![course(
+            "A",
+            3,
+            vec![group("1", &monday, Some(5)), group("2", &monday, Some(0))],
+        )]);
+        r.constraints.only_with_spots = true;
+        assert!(generate(&r).schedules[0].alternatives.is_empty());
+    }
+
     /// Deterministic xorshift numbers: the same inputs on every run, without a dependency.
     struct Rng(u64);
 
@@ -898,6 +981,17 @@ mod tests {
             self.0 ^= self.0 << 17;
             self.0 % n
         }
+    }
+
+    /// Give some groups the sessions of the first one, as real courses often do.
+    fn repeat_some_weeks(rng: &mut Rng, mut groups: Vec<Group>) -> Vec<Group> {
+        let first = groups[0].sessions.clone();
+        for g in &mut groups[1..] {
+            if rng.below(3) == 0 {
+                g.sessions = first.clone();
+            }
+        }
+        groups
     }
 
     /// Four courses of one to four groups with one or two random sessions: at most 256
@@ -920,10 +1014,26 @@ mod tests {
                         let spots = (rng.below(3) > 0).then(|| rng.below(30) as u32);
                         group(&g.to_string(), &sessions, spots)
                     })
-                    .collect();
+                    .collect::<Vec<_>>();
+                let groups = repeat_some_weeks(rng, groups);
                 course(&k.to_string(), 2 + rng.below(3) as u8, groups)
             })
             .collect()
+    }
+
+    /// Course and week of each selection, in a fixed order.
+    fn chosen_weeks(r: &GenerateRequest, selections: &[Selection]) -> Vec<(String, WeekMask)> {
+        let mut weeks: Vec<_> = r
+            .courses
+            .iter()
+            .filter_map(|c| {
+                let s = selections.iter().find(|s| s.course_code == c.code)?;
+                let sessions = &c.group(&s.group_id)?.sessions;
+                Some((c.code.clone(), WeekMask::from_sessions(sessions)))
+            })
+            .collect();
+        weeks.sort_by(|a, b| a.0.cmp(&b.0));
+        weeks
     }
 
     #[test]
@@ -953,6 +1063,20 @@ mod tests {
             let all = generate(&r);
             r.limit = 5;
             let pruned = generate(&r);
+
+            // Every option is a different week, and no group standing in for a chosen one beats it.
+            let mut weeks = HashSet::new();
+            for s in &all.schedules {
+                assert!(weeks.insert(chosen_weeks(&r, &s.selections)), "case {case}");
+            }
+            if let Some(best) = all.schedules.first() {
+                for other in &best.alternatives {
+                    let mut swapped = r.clone();
+                    swapped.constraints.locked = vec![other.clone()];
+                    let locked = generate(&swapped);
+                    assert!(locked.schedules[0].score >= best.score, "case {case}");
+                }
+            }
 
             let best: Vec<f64> = all.schedules.iter().take(5).map(|s| s.score).collect();
             let kept: Vec<f64> = pruned.schedules.iter().map(|s| s.score).collect();
