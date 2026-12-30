@@ -150,6 +150,8 @@ export interface Metrics {
 export interface GeneratedSchedule {
   selections: Selection[];
   omitted: string[];
+  /** Other groups that meet at exactly the same times as a chosen one, best first. */
+  alternatives: Selection[];
   score: number;
   metrics: Metrics;
 }
