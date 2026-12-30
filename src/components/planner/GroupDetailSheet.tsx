@@ -6,6 +6,7 @@ import { CalendarCheck2, CalendarDays, ExternalLink, MapPin, Star, TrendingDown,
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Badge, Segmented, Skeleton, SpotsBadge } from "@/components/ui/misc";
+import { chosenActivities, findGroup } from "@/lib/activities";
 import { api, errorMessage } from "@/lib/api";
 import { useThemeColor } from "@/lib/colors";
 import { useScheduleEditor } from "@/lib/data";
@@ -19,8 +20,11 @@ export function GroupDetailSheet() {
   const setGroupDetail = useUi((s) => s.setGroupDetail);
   const editor = useScheduleEditor();
   const item = groupDetail ? editor.index.byCode.get(groupDetail.courseCode) : undefined;
-  const group = item?.course.groups.find((g) => g.id === groupDetail?.groupId);
-  const selected = editor.active?.selections.some((s) => s.courseCode === groupDetail?.courseCode && s.groupId === groupDetail?.groupId);
+  const group = item && groupDetail ? findGroup(item, groupDetail.groupId) : undefined;
+  // The sheet may show one activity of a group: it is toggled on its own, like in the library.
+  const activity = item?.activities.find((a) => a.id === group?.id);
+  const current = editor.active?.selections.find((s) => s.courseCode === groupDetail?.courseCode)?.groupId;
+  const selected = item && activity ? chosenActivities(item, current).some((a) => a.id === activity.id) : current === group?.id;
 
   return (
     <Dialog open={!!group} onOpenChange={(o) => !o && setGroupDetail(null)}>
@@ -33,7 +37,7 @@ export function GroupDetailSheet() {
                 {item.course.code} · {item.course.credits} créditos
               </div>
               <DialogTitle>{item.course.name}</DialogTitle>
-              <DialogDescription>{group.label}</DialogDescription>
+              <DialogDescription>{group.activity ? `${group.label} · ${group.activity}` : group.label}</DialogDescription>
             </DialogHeader>
             <div className="scroll-thin flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-6 py-5">
               <div className="flex flex-wrap gap-1.5">
@@ -85,7 +89,7 @@ export function GroupDetailSheet() {
               {item.course.career && <SpotsHistory careerName={item.course.career.name} courseCode={item.course.code} group={group} />}
             </div>
             <div className="border-t border-outline-variant/50 p-4">
-              <Button className="w-full" variant={selected ? "tonal" : "primary"} onClick={() => editor.selectGroup(item.course.code, group.id)}>
+              <Button className="w-full" variant={selected ? "tonal" : "primary"} onClick={() => (activity ? editor.selectActivity(item.course.code, activity) : editor.selectGroup(item.course.code, group.id))}>
                 <CalendarCheck2 /> {selected ? "Quitar del horario" : "Agregar al horario"}
               </Button>
             </div>

@@ -111,6 +111,7 @@ pub fn run() {
             library::library_save_manual,
             library::library_remove,
             library::library_set_color,
+            library::library_set_by_activity,
             library::favorites_toggle,
             schedules::schedules_list,
             schedules::schedule_create,

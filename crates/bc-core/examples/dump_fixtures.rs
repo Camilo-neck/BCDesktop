@@ -1,10 +1,12 @@
 //! Export real SIA data as JSON for the browser-only UI mock:
 //! `cargo run -p bc-core --example dump_fixtures -- src/dev/fixtures`.
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use bc_core::curriculum::{build, Options};
 use bc_core::model::CareerRef;
 use bc_core::sia::{Cancel, SiaService};
+use bc_core::storage::Db;
 use serde_json::json;
 
 #[tokio::main]
@@ -91,7 +93,20 @@ async fn main() -> bc_core::Result<()> {
         "catalog",
         json!({ "levels": levels, "campuses": campuses, "faculties": faculties, "plans": plans, "career": listing.career, "courses": listing.courses }),
     );
-    write("courses", json!(courses));
+    // Read the courses back from a library: that is where their groups are joined.
+    let mut db = Db::in_memory()?;
+    db.upsert_courses(&courses)?;
+    let library = db.library()?;
+    let activities: BTreeMap<_, _> = library
+        .iter()
+        .filter(|l| !l.activities.is_empty())
+        .map(|l| (&l.course.code, &l.activities))
+        .collect();
+    write(
+        "courses",
+        json!(library.iter().map(|l| &l.course).collect::<Vec<_>>()),
+    );
+    write("activities", json!(activities));
     write("graph", json!(graph));
     eprintln!(
         "{} courses, {} graph nodes",

@@ -8,6 +8,7 @@ Todos los cambios relevantes del proyecto. El formato sigue [Keep a Changelog](h
 
 - «Exportar diagnóstico», en Ajustes, guarda un archivo con la versión, el estado de la app y los errores recientes, para adjuntarlo cuando reportes un problema. No incluye tu historia académica ni tus notas, y no se envía a ningún lado: tú decides a quién dárselo.
 - La app anota en un registro local los comandos que fallan, los errores de la interfaz y los cierres inesperados. Antes un fallo se mostraba un momento y no quedaba en ninguna parte.
+- En las asignaturas con varias actividades (taller, magistral, laboratorio) puedes activar «Elegir actividades por separado» para tomar cada una de un grupo distinto. Viene apagado, se recuerda para cada asignatura y avisa si falta elegir alguna actividad. No sabemos qué asignaturas permiten inscribir grupos distintos: confírmalo antes de inscribir. En las asignaturas que ya tenías guardadas, la opción aparece después de actualizarlas.
 
 ### Cambiado
 
@@ -19,6 +20,7 @@ Todos los cambios relevantes del proyecto. El formato sigue [Keep a Changelog](h
 - Las asignaturas que el SIA divide en actividades (taller, magistral, laboratorio), como las Físicas, muestran cada grupo una sola vez y con todas sus clases. Antes, cada actividad aparecía como un grupo distinto y el horario, el generador y las exportaciones solo incluían una parte. Se corrige también en las asignaturas que ya tienes guardadas: revisa tus horarios, porque pueden aparecer choques que antes no se veían, y vuelve a exportarlos si los tienes en un calendario.
 - Una clase que el SIA publica en dos periodos del semestre ya no aparece dos veces en el mismo horario, ni se duplica al exportar. Si cambia de salón a mitad de semestre, se muestran los dos.
 - «Deshacer», en el aviso que aparece al aplicar una opción del generador, conserva los bloques personales y el nombre del horario que cambiaste después, y «Rehacer» vuelve a aplicar la opción.
+- El filtro de grupos de una asignatura encuentra los grupos por el nombre con que aparecen en la lista, como «G1».
 
 ### Seguridad
 
