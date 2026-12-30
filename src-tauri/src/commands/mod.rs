@@ -4,6 +4,7 @@
 pub mod academic;
 pub mod catalog;
 pub mod curriculum;
+pub mod diagnostics;
 pub mod integrations;
 pub mod library;
 pub mod schedules;

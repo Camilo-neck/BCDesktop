@@ -318,3 +318,5 @@ export interface CoreError {
   kind: string;
   message: string;
 }
+
+export type ClientLogLevel = "info" | "warn" | "error";

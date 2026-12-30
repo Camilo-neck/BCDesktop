@@ -4,6 +4,11 @@ Todos los cambios relevantes del proyecto. El formato sigue [Keep a Changelog](h
 
 ## [Sin publicar]
 
+### Agregado
+
+- «Exportar diagnóstico», en Ajustes, guarda un archivo con la versión, el estado de la app y los errores recientes, para adjuntarlo cuando reportes un problema. No incluye tu historia académica ni tus notas, y no se envía a ningún lado: tú decides a quién dárselo.
+- La app anota en un registro local los comandos que fallan, los errores de la interfaz y los cierres inesperados. Antes un fallo se mostraba un momento y no quedaba en ninguna parte.
+
 ### Cambiado
 
 - El mapa del plan de estudios se lee mejor: las flechas ya no pasan por encima de las tarjetas (las que saltan varias columnas pasan entre ellas) y se cruzan menos, y las asignaturas de otros planes aparecen junto a la que las pide en lugar de amontonarse en la primera columna.

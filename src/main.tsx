@@ -4,6 +4,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@fontsource-variable/roboto-flex";
 import "./styles/globals.css";
 import { App } from "./App";
+import { logClient } from "./lib/api";
+import { installErrorReporting } from "./lib/diagnostics";
+
+installErrorReporting(logClient);
 
 if (import.meta.env.DEV) {
   const shot = new URLSearchParams(location.search).get("shot");

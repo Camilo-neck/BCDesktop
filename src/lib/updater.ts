@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { exit, relaunch } from "@tauri-apps/plugin-process";
 import { check, type DownloadEvent, type Update } from "@tauri-apps/plugin-updater";
-import { errorMessage, isTauri } from "./api";
+import { errorMessage, isTauri, logClient } from "./api";
 
 export const RELEASES_URL = "https://github.com/Camilo-neck/BCDesktop/releases";
 
@@ -80,7 +80,7 @@ export async function checkForUpdates(manual: boolean): Promise<UpdateHandle | n
   } catch (e) {
     patch({ phase: "idle" });
     if (manual) toast.error("No se pudo buscar actualizaciones", { description: errorMessage(e) });
-    else console.warn("update check failed", e);
+    else logClient("warn", `update check failed: ${errorMessage(e)}`);
     return null;
   }
 }
@@ -125,7 +125,7 @@ export async function downloadInBackground() {
     await download(update);
   } catch (e) {
     patch({ phase: "available" });
-    console.warn("background update download failed", e);
+    logClient("warn", `background update download failed: ${errorMessage(e)}`);
     return;
   }
   if (isTauri() && !installOnClose) {
@@ -136,7 +136,7 @@ export async function downloadInBackground() {
       try {
         await update.install();
       } catch (err) {
-        console.warn("update install on close failed", err);
+        logClient("warn", `update install on close failed: ${errorMessage(err)}`);
       }
       await exit(0);
     });
