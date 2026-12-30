@@ -244,7 +244,9 @@ export interface GraphNode {
   credits: number;
   typology: Typology;
   status: NodeStatus;
+  /** Column, from the left. */
   layer: number;
+  /** Slot in the column, from the top. Long arrows take slots too (see `GraphEdge.route`). */
   order: number;
   conditions: Condition[];
   unlocks: string[];
@@ -256,6 +258,8 @@ export interface GraphEdge {
   kind: string;
   condition: number;
   all: boolean;
+  /** Slot the arrow takes in each column strictly between its two courses. Empty for neighbours. */
+  route: number[];
 }
 
 export interface CurriculumGraph {

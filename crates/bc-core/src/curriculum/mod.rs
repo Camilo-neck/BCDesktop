@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{Condition, CoursePrereqs, Typology};
 
+mod layout;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NodeStatus {
@@ -31,7 +33,9 @@ pub struct Node {
     pub credits: u8,
     pub typology: Typology,
     pub status: NodeStatus,
+    /// Column, from the left.
     pub layer: u32,
+    /// Slot in the column, from the top. Long arrows take slots too (see [`Edge::route`]).
     pub order: u32,
     pub conditions: Vec<Condition>,
     /// Codes of plan courses that list this one as a prerequisite.
@@ -47,6 +51,10 @@ pub struct Edge {
     pub condition: u32,
     /// True when the target needs every course of the condition.
     pub all: bool,
+    /// Slot the arrow takes in each column strictly between its two courses, so it can be
+    /// drawn between the cards. Empty when the columns are neighbours, and for the rare
+    /// arrow that points backwards.
+    pub route: Vec<u32>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -160,6 +168,7 @@ pub fn build(plan: &[CoursePrereqs], passed: &[String], opts: &Options) -> Graph
                     kind: cond.kind.clone(),
                     condition: cond.number,
                     all: cond.all,
+                    route: Vec::new(),
                 });
                 let i = index[&p.code];
                 if !nodes[i].unlocks.contains(&c.code) {
@@ -169,7 +178,7 @@ pub fn build(plan: &[CoursePrereqs], passed: &[String], opts: &Options) -> Graph
         }
     }
 
-    let layers = layout(&mut nodes, &edges, &index);
+    let layers = lay_out(&mut nodes, &mut edges, &index, courses.len());
     let plan_nodes = nodes.iter().filter(|n| n.status != NodeStatus::External);
     let mut stats = Stats::default();
     for n in plan_nodes {
@@ -192,103 +201,38 @@ pub fn build(plan: &[CoursePrereqs], passed: &[String], opts: &Options) -> Graph
     }
 }
 
-/// Layer = longest prerequisite chain ending at the node; order inside a layer
-/// by a few barycenter sweeps to reduce crossings.
-fn layout(nodes: &mut [Node], edges: &[Edge], index: &HashMap<String, usize>) -> u32 {
-    let n = nodes.len();
-    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
-    let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for e in edges {
-        if let (Some(&a), Some(&b)) = (index.get(&e.from), index.get(&e.to)) {
-            if !preds[b].contains(&a) {
-                preds[b].push(a);
-                succs[a].push(b);
-            }
+/// Give every node its column and slot, and every arrow its route. The first `plan_courses`
+/// nodes are the courses of the plan; the ones after them were only named as a prerequisite.
+fn lay_out(
+    nodes: &mut [Node],
+    edges: &mut [Edge],
+    index: &HashMap<String, usize>,
+    plan_courses: usize,
+) -> u32 {
+    // A course can be listed in two conditions of the same course: both arrows share a route.
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let mut pair_of_edge: Vec<usize> = Vec::with_capacity(edges.len());
+    for e in edges.iter() {
+        let pair = (index[&e.from], index[&e.to]);
+        let known = pairs.iter().position(|p| *p == pair);
+        pair_of_edge.push(known.unwrap_or(pairs.len()));
+        if known.is_none() {
+            pairs.push(pair);
         }
     }
-
-    // Longest path with cycle protection (the SIA occasionally lists mutual corequisites).
-    let mut layer: Vec<Option<u32>> = vec![None; n];
-    let mut on_stack = vec![false; n];
-    fn depth(
-        v: usize,
-        preds: &[Vec<usize>],
-        layer: &mut [Option<u32>],
-        on_stack: &mut [bool],
-    ) -> u32 {
-        if let Some(l) = layer[v] {
-            return l;
-        }
-        on_stack[v] = true;
-        let mut best = 0;
-        for &p in &preds[v] {
-            if on_stack[p] {
-                continue;
-            }
-            best = best.max(depth(p, preds, layer, on_stack) + 1);
-        }
-        on_stack[v] = false;
-        layer[v] = Some(best);
-        best
+    let arrangement = layout::arrange(&layout::Links {
+        names: nodes.iter().map(|n| n.name.as_str()).collect(),
+        pairs,
+        external: (0..nodes.len()).map(|i| i >= plan_courses).collect(),
+    });
+    for (i, node) in nodes.iter_mut().enumerate() {
+        node.layer = arrangement.layer[i];
+        node.order = arrangement.order[i];
     }
-    for v in 0..n {
-        depth(v, &preds, &mut layer, &mut on_stack);
+    for (edge, pair) in edges.iter_mut().zip(pair_of_edge) {
+        edge.route = arrangement.routes[pair].clone();
     }
-    let layer: Vec<u32> = layer.into_iter().map(|l| l.unwrap_or(0)).collect();
-    let layers = layer.iter().copied().max().map_or(0, |m| m + 1);
-
-    let mut rows: Vec<Vec<usize>> = vec![Vec::new(); layers as usize];
-    let mut ids: Vec<usize> = (0..n).collect();
-    ids.sort_by(|a, b| nodes[*a].name.cmp(&nodes[*b].name));
-    for v in ids {
-        rows[layer[v] as usize].push(v);
-    }
-    let mut pos = vec![0f64; n];
-    let refresh = |rows: &Vec<Vec<usize>>, pos: &mut Vec<f64>| {
-        for r in rows {
-            for (i, v) in r.iter().enumerate() {
-                pos[*v] = i as f64;
-            }
-        }
-    };
-    refresh(&rows, &mut pos);
-    for sweep in 0..6 {
-        let down = sweep % 2 == 0;
-        let order: Vec<usize> = if down {
-            (1..rows.len()).collect()
-        } else {
-            (0..rows.len().saturating_sub(1)).rev().collect()
-        };
-        for r in order {
-            let neigh = if down { &preds } else { &succs };
-            let mut keyed: Vec<(f64, usize)> = rows[r]
-                .iter()
-                .map(|&v| {
-                    let ns: Vec<f64> = neigh[v]
-                        .iter()
-                        .filter(|u| layer[**u] != layer[v])
-                        .map(|u| pos[*u])
-                        .collect();
-                    let key = if ns.is_empty() {
-                        pos[v]
-                    } else {
-                        ns.iter().sum::<f64>() / ns.len() as f64
-                    };
-                    (key, v)
-                })
-                .collect();
-            keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
-            rows[r] = keyed.into_iter().map(|(_, v)| v).collect();
-            refresh(&rows, &mut pos);
-        }
-    }
-    for r in &rows {
-        for (i, v) in r.iter().enumerate() {
-            nodes[*v].layer = layer[*v];
-            nodes[*v].order = i as u32;
-        }
-    }
-    layers
+    arrangement.layers
 }
 
 #[cfg(test)]
@@ -344,6 +288,129 @@ mod tests {
             },
         );
         assert!(hidden.nodes.iter().all(|n| n.code != "X"));
+    }
+
+    fn real_plan() -> Vec<CoursePrereqs> {
+        serde_json::from_str(include_str!("../../tests/fixtures/plan_prereqs.json"))
+            .expect("the saved plan is valid JSON")
+    }
+
+    fn with_external(shown: bool) -> Options {
+        Options {
+            hide_external: !shown,
+            ..Default::default()
+        }
+    }
+
+    /// A column and a slot in it.
+    type Place = (u32, u32);
+
+    /// The places an arrow goes through: its first card, one slot per column it skips, and
+    /// its last card. An arrow that points backwards is drawn around the cards and has none.
+    fn arrow_places(g: &Graph, e: &Edge) -> Vec<Place> {
+        let card = |code: &str| {
+            let n = g.nodes.iter().find(|n| n.code == code);
+            n.map(|n| (n.layer, n.order))
+                .expect("an arrow joins two cards")
+        };
+        let (from, to) = (card(&e.from), card(&e.to));
+        if to.0 <= from.0 {
+            return Vec::new();
+        }
+        let lanes = (from.0 + 1..).zip(e.route.iter().copied());
+        std::iter::once(from)
+            .chain(lanes)
+            .chain(std::iter::once(to))
+            .collect()
+    }
+
+    /// Stretches of arrow between two neighbouring columns cross when one starts above the
+    /// other and ends below it.
+    fn arrow_crossings(g: &Graph) -> usize {
+        let mut stretches: Vec<(Place, Place)> = g
+            .edges
+            .iter()
+            .flat_map(|e| {
+                let places = arrow_places(g, e);
+                let next = places.clone().into_iter().skip(1);
+                places.into_iter().zip(next).collect::<Vec<_>>()
+            })
+            .collect();
+        // Two conditions can ask for the same course: their arrows are drawn as one.
+        stretches.sort_unstable();
+        stretches.dedup();
+        let cross = |a: &(Place, Place), b: &(Place, Place)| {
+            a.0 .0 == b.0 .0 && (a.0 .1 < b.0 .1) != (a.1 .1 < b.1 .1) && a.0 != b.0 && a.1 != b.1
+        };
+        let mut crossings = 0;
+        for (i, a) in stretches.iter().enumerate() {
+            crossings += stretches[i + 1..].iter().filter(|b| cross(a, b)).count();
+        }
+        crossings
+    }
+
+    /// The ordering this one replaced, drawn with straight arrows, crossed 150 times on the
+    /// saved plan and 1178 with the external courses shown. It now crosses 98 and 412; the
+    /// limits leave room for ties broken differently, not for a worse ordering.
+    const MAX_CROSSINGS_PLAN_ONLY: usize = 105;
+    const MAX_CROSSINGS_WITH_EXTERNAL: usize = 440;
+    /// External courses used to fill the first column with 46 cards.
+    const MAX_CARDS_IN_A_COLUMN: usize = 25;
+
+    #[test]
+    fn the_real_plan_crosses_fewer_arrows() {
+        let plan_only = build(&real_plan(), &[], &with_external(false));
+        let everything = build(&real_plan(), &[], &with_external(true));
+        assert!(arrow_crossings(&plan_only) <= MAX_CROSSINGS_PLAN_ONLY);
+        assert!(arrow_crossings(&everything) <= MAX_CROSSINGS_WITH_EXTERNAL);
+    }
+
+    #[test]
+    fn external_courses_do_not_pile_up_in_one_column() {
+        let g = build(&real_plan(), &[], &with_external(true));
+        let mut cards: HashMap<u32, usize> = HashMap::new();
+        for n in &g.nodes {
+            *cards.entry(n.layer).or_default() += 1;
+        }
+        assert!(cards.values().all(|count| *count <= MAX_CARDS_IN_A_COLUMN));
+    }
+
+    #[test]
+    fn an_arrow_skips_columns_through_a_slot_no_card_uses() {
+        for shown in [false, true] {
+            assert_arrows_keep_clear_of_cards(&build(&real_plan(), &[], &with_external(shown)));
+        }
+    }
+
+    fn assert_arrows_keep_clear_of_cards(g: &Graph) {
+        let layer = |code: &str| g.nodes.iter().find(|n| n.code == code).map(|n| n.layer);
+        let mut taken: HashSet<Place> = g.nodes.iter().map(|n| (n.layer, n.order)).collect();
+        assert_eq!(taken.len(), g.nodes.len());
+        assert!(g.nodes.iter().all(|n| n.layer < g.layers));
+
+        for e in &g.edges {
+            let (from, to) = (layer(&e.from).unwrap(), layer(&e.to).unwrap());
+            assert_eq!(e.route.len() as u32, to - from - 1, "{} → {}", e.from, e.to);
+            for lane in (from + 1..).zip(e.route.iter().copied()) {
+                assert!(taken.insert(lane), "{} → {} shares {lane:?}", e.from, e.to);
+            }
+        }
+    }
+
+    #[test]
+    fn the_same_plan_always_gives_the_same_drawing() {
+        let drawing = || -> Vec<(String, u32, u32, Vec<Vec<u32>>)> {
+            let g = build(&real_plan(), &[], &with_external(true));
+            let route = |code: &str| -> Vec<Vec<u32>> {
+                let arrows = g.edges.iter().filter(|e| e.from == code);
+                arrows.map(|e| e.route.clone()).collect()
+            };
+            g.nodes
+                .iter()
+                .map(|n| (n.code.clone(), n.layer, n.order, route(&n.code)))
+                .collect()
+        };
+        assert_eq!(drawing(), drawing());
     }
 
     #[test]
