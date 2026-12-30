@@ -72,10 +72,13 @@ async fn fetch_into_library(
                 report.updated.push(code);
                 ok.push(c);
             }
-            Err(e) => report.failed.push(FetchFailure {
-                code,
-                message: e.to_string(),
-            }),
+            Err(e) => {
+                log::warn!("course {code} was not downloaded ({}): {e}", e.kind());
+                report.failed.push(FetchFailure {
+                    code,
+                    message: e.to_string(),
+                });
+            }
         }
     }
     state.db().upsert_courses(&ok)?;
@@ -164,6 +167,16 @@ pub fn library_set_color(state: State<'_, AppState>, code: String, color: String
     }
     state.db().set_course_color(&code, &color)?;
     Ok(())
+}
+
+/// Choose the groups of a course activity by activity, or as whole groups.
+#[tauri::command(async)]
+pub fn library_set_by_activity(
+    state: State<'_, AppState>,
+    code: String,
+    by_activity: bool,
+) -> CmdResult<()> {
+    state.db().set_by_activity(&code, by_activity)
 }
 
 #[tauri::command(async)]

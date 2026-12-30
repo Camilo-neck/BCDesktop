@@ -1,8 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router";
-import { openPath } from "@tauri-apps/plugin-opener";
-import { CalendarDays, Database, FolderOpen, Laptop, Moon, Palette, RefreshCw, RotateCcw, Sun, Trash2 } from "lucide-react";
+import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
+import { CalendarDays, Database, FileText, FolderOpen, Laptop, Moon, Palette, RefreshCw, RotateCcw, Sun, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Segmented } from "@/components/ui/misc";
@@ -116,6 +116,7 @@ export function SettingsPage() {
   const info = useQuery({ queryKey: ["appInfo"], queryFn: api.appInfo, staleTime: Infinity });
   const startTour = useTourStore((x) => x.start);
   const [reset, setReset] = useState<null | "data" | "all">(null);
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView({ behavior: "smooth" });
@@ -128,6 +129,23 @@ export function SettingsPage() {
       toast.success(reset === "all" ? "BetterCampus quedó como recién instalado" : "Datos borrados");
     } catch (e) {
       toast.error("No se pudo borrar", { description: errorMessage(e) });
+    }
+  };
+
+  const exportDiagnostics = async () => {
+    setExporting(true);
+    try {
+      const path = await api.exportDiagnostics();
+      if (path) {
+        toast.success("Diagnóstico guardado", {
+          description: path,
+          action: { label: "Mostrar", onClick: () => void revealItemInDir(path) },
+        });
+      }
+    } catch (e) {
+      toast.error("No se pudo guardar el diagnóstico", { description: errorMessage(e) });
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -205,6 +223,14 @@ export function SettingsPage() {
           <Row title="Carpeta de datos" hint={<span className="font-mono text-[11px]" data-selectable>{info.data?.dataDir}</span>}>
             <Button variant="ghost" size="sm" onClick={() => info.data && openPath(info.data.dataDir)}>
               <FolderOpen /> Abrir
+            </Button>
+          </Row>
+          <Row
+            title="Diagnóstico"
+            hint="Guarda un archivo con la versión, el estado de la app y los errores recientes, para adjuntarlo a un reporte. No incluye tu historia ni tus notas."
+          >
+            <Button variant="outline" size="sm" loading={exporting} onClick={exportDiagnostics}>
+              <FileText /> Exportar
             </Button>
           </Row>
           <Row title="Caché del SIA" hint="Listas de carreras y ofertas consultadas. Se renuevan solas.">

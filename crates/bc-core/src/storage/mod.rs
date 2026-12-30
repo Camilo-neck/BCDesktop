@@ -15,7 +15,9 @@ use serde_json::Value;
 
 use crate::academic::AcademicHistory;
 use crate::error::Result;
-use crate::model::{join_group_parts, Course, CoursePrereqs, CourseSource};
+use crate::model::{
+    join_choice, join_group_parts, split_by_activity, Course, CoursePrereqs, CourseSource, Group,
+};
 use crate::scheduler::{Schedule, Selection};
 
 const MIGRATIONS: &[&str] = &[
@@ -39,6 +41,8 @@ const MIGRATIONS: &[&str] = &[
     CREATE TABLE histories (id INTEGER PRIMARY KEY AUTOINCREMENT, raw TEXT NOT NULL, parsed TEXT NOT NULL, created_at TEXT NOT NULL);
     CREATE TABLE prereqs (career_key TEXT PRIMARY KEY, career_name TEXT NOT NULL, data TEXT NOT NULL, fetched_at TEXT NOT NULL);
     "#,
+    // v2: the student chooses the groups of this course activity by activity
+    "ALTER TABLE courses ADD COLUMN by_activity INTEGER NOT NULL DEFAULT 0",
 ];
 
 /// Colors assigned to new courses in order (same palette as the web app).
@@ -53,6 +57,20 @@ pub struct LibraryCourse {
     pub course: Course,
     pub color: String,
     pub added_at: DateTime<Utc>,
+    /// The same groups, one entry per activity, when the activities can be chosen apart.
+    pub activities: Vec<Group>,
+    /// The student chooses activity by activity instead of whole groups.
+    pub by_activity: bool,
+}
+
+impl LibraryCourse {
+    /// The group a selection names: one of the course, or the activities it lists.
+    pub fn group(&self, id: &str) -> Option<Group> {
+        self.course
+            .group(id)
+            .cloned()
+            .or_else(|| join_choice(id, &self.activities))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -72,6 +90,15 @@ pub struct StoredPlan {
     pub fetched_at: DateTime<Utc>,
 }
 
+/// How much the student has stored, without reading any of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DataCounts {
+    pub courses: u32,
+    pub schedules: u32,
+    pub plans: u32,
+    pub histories: u32,
+}
+
 pub struct Db {
     conn: Connection,
 }
@@ -86,20 +113,73 @@ fn parse_time(s: &str) -> DateTime<Utc> {
         .unwrap_or_else(|_| Utc::now())
 }
 
-/// Read a stored course. Those saved up to v0.2.1 still have their groups split as the SIA
-/// publishes them. Courses typed by the student are left as they wrote them.
-fn parse_course(data: &str) -> Result<Course> {
+/// Let only the user's account read the database and the files SQLite keeps next to it: they hold
+/// the academic history and, on systems without a keychain, the Google token.
+#[cfg(unix)]
+fn restrict_to_owner(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    const OWNER_ONLY: u32 = 0o600;
+    // SQLite gives its new files the permissions of the database, so it has to be private first.
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(OWNER_ONLY)
+        .open(path)?;
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        if Path::new(&file).exists() {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(OWNER_ONLY))?;
+        }
+    }
+    Ok(())
+}
+
+/// On Windows the app data folder already belongs to the user's account only.
+#[cfg(not(unix))]
+fn restrict_to_owner(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Delete every academic history but the last one loaded, the only one the app reads.
+fn keep_latest_history(conn: &Connection) -> Result<usize> {
+    Ok(conn.execute(
+        "DELETE FROM histories WHERE id < (SELECT MAX(id) FROM histories)",
+        [],
+    )?)
+}
+
+/// Build a library entry from a stored course, whose groups are kept as the SIA splits them.
+/// Courses typed by the student are left as they wrote them.
+fn library_course(
+    data: &str,
+    color: String,
+    added_at: &str,
+    by_activity: bool,
+) -> Result<LibraryCourse> {
     let mut course: Course = serde_json::from_str(data)?;
+    let mut activities = Vec::new();
     if course.source == CourseSource::Sia {
+        activities = split_by_activity(&course.groups);
         course.groups = join_group_parts(course.groups);
     }
-    Ok(course)
+    Ok(LibraryCourse {
+        course,
+        color,
+        added_at: parse_time(added_at),
+        by_activity: by_activity && !activities.is_empty(),
+        activities,
+    })
 }
 
 impl Db {
     pub fn open(path: &Path) -> Result<Db> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
+        }
+        // Some file systems have no permissions to set (a USB drive): the app still has to open.
+        if let Err(e) = restrict_to_owner(path) {
+            log::warn!("database permissions not restricted: {e}");
         }
         Self::init(Connection::open(path)?)
     }
@@ -118,7 +198,49 @@ impl Db {
                 i + 1
             ))?;
         }
-        Ok(Db { conn })
+        let db = Db { conn };
+        // Versions up to 0.2.1 kept every history ever loaded.
+        if keep_latest_history(&db.conn)? > 0 {
+            db.scrub_or_warn();
+        }
+        Ok(db)
+    }
+
+    /// Leave no trace of deleted rows in the files. SQLite only marks their pages as free: rebuild
+    /// the database without them, and empty the write-ahead log, which keeps its own copy.
+    fn scrub(&self) -> Result<()> {
+        self.conn
+            .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
+        Ok(())
+    }
+
+    /// `scrub` for when deleting is a side effect: what the student asked for already worked.
+    fn scrub_or_warn(&self) {
+        if let Err(e) = self.scrub() {
+            log::warn!("deleted data may remain in the database files: {e}");
+        }
+    }
+
+    /// Number of migrations applied to this database.
+    pub fn schema_version(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))?)
+    }
+
+    /// Rows per table, counted without parsing them: it still answers when a stored document is damaged.
+    pub fn data_counts(&self) -> Result<DataCounts> {
+        let count = |table: &str| -> Result<u32> {
+            Ok(self
+                .conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))?)
+        };
+        Ok(DataCounts {
+            courses: count("courses")?,
+            schedules: count("schedules")?,
+            plans: count("prereqs")?,
+            histories: count("histories")?,
+        })
     }
 
     // ------------------------------------------------------------- settings
@@ -196,39 +318,27 @@ impl Db {
     // -------------------------------------------------------------- courses
 
     pub fn library(&self) -> Result<Vec<LibraryCourse>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT data, color, added_at FROM courses ORDER BY added_at, code")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT data, color, added_at, by_activity FROM courses ORDER BY added_at, code",
+        )?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
+                r.get::<_, bool>(3)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (data, color, added) = row?;
-            out.push(LibraryCourse {
-                course: parse_course(&data)?,
-                color,
-                added_at: parse_time(&added),
-            });
+            let (data, color, added_at, by_activity) = row?;
+            out.push(library_course(&data, color, &added_at, by_activity)?);
         }
         Ok(out)
     }
 
-    pub fn library_course(&self, code: &str) -> Result<Option<Course>> {
-        let v: Option<String> = self
-            .conn
-            .query_row("SELECT data FROM courses WHERE code = ?1", [code], |r| {
-                r.get(0)
-            })
-            .optional()?;
-        v.map(|s| parse_course(&s)).transpose()
-    }
-
-    /// Insert or refresh courses, keeping the color of those already present.
+    /// Insert or refresh courses, keeping the color and the way of choosing groups of those
+    /// already present.
     pub fn upsert_courses(&mut self, courses: &[Course]) -> Result<()> {
         let tx = self.conn.transaction()?;
         let count: i64 = tx.query_row("SELECT COUNT(*) FROM courses", [], |r| r.get(0))?;
@@ -262,6 +372,14 @@ impl Db {
         self.conn.execute(
             "UPDATE courses SET color = ?2 WHERE code = ?1",
             params![code, color],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_by_activity(&self, code: &str, by_activity: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE courses SET by_activity = ?2 WHERE code = ?1",
+            params![code, by_activity],
         )?;
         Ok(())
     }
@@ -377,14 +495,22 @@ impl Db {
 
     // ------------------------------------------------------------ histories
 
-    pub fn save_history(&self, raw: &str, h: &AcademicHistory) -> Result<StoredHistory> {
+    /// Store the history just loaded in place of the previous one.
+    pub fn save_history(&mut self, raw: &str, h: &AcademicHistory) -> Result<StoredHistory> {
         let at = now();
-        self.conn.execute(
+        let tx = self.conn.transaction()?;
+        tx.execute(
             "INSERT INTO histories (raw, parsed, created_at) VALUES (?1, ?2, ?3)",
             params![raw, serde_json::to_string(h)?, at],
         )?;
+        let id = tx.last_insert_rowid();
+        let replaced = keep_latest_history(&tx)?;
+        tx.commit()?;
+        if replaced > 0 {
+            self.scrub_or_warn();
+        }
         Ok(StoredHistory {
-            id: self.conn.last_insert_rowid(),
+            id,
             history: h.clone(),
             created_at: parse_time(&at),
         })
@@ -411,7 +537,7 @@ impl Db {
 
     pub fn delete_histories(&self) -> Result<()> {
         self.conn.execute("DELETE FROM histories", [])?;
-        Ok(())
+        self.scrub()
     }
 
     // -------------------------------------------------------------- prereqs
@@ -483,14 +609,14 @@ impl Db {
         if settings {
             self.conn.execute("DELETE FROM settings", [])?;
         }
-        Ok(())
+        self.scrub()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Group, Typology};
+    use crate::model::Typology;
 
     fn course(code: &str) -> Course {
         Course {
@@ -503,6 +629,35 @@ mod tests {
             source: CourseSource::Sia,
             career: None,
         }
+    }
+
+    #[test]
+    fn data_counts_work_on_rows_that_cannot_be_parsed() {
+        let mut db = Db::in_memory().unwrap();
+        db.upsert_courses(&[course("1000001"), course("1000002")])
+            .unwrap();
+        db.conn
+            .execute(
+                "UPDATE courses SET data = 'not json' WHERE code = '1000001'",
+                [],
+            )
+            .unwrap();
+        assert!(db.library().is_err());
+        assert_eq!(
+            db.data_counts().unwrap(),
+            DataCounts {
+                courses: 2,
+                schedules: 0,
+                plans: 0,
+                histories: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn a_new_database_has_every_migration_applied() {
+        let db = Db::in_memory().unwrap();
+        assert_eq!(db.schema_version().unwrap(), MIGRATIONS.len() as i64);
     }
 
     #[test]
@@ -546,8 +701,57 @@ mod tests {
         let lib = db.library().unwrap();
         assert_eq!(lib[0].course.groups.len(), 1);
         assert_eq!(lib[0].course.groups[0].sessions.len(), 2);
-        assert_eq!(db.library_course("A").unwrap().unwrap(), lib[0].course);
+        assert!(lib[0].activities.is_empty());
         assert_eq!(lib[1].course.groups.len(), 2);
+    }
+
+    fn course_with_activities(code: &str) -> Course {
+        let mut c = course(code);
+        c.groups = serde_json::from_value(serde_json::json!([
+            { "id": "1", "label": "(1) Grupo 1", "activity": "Taller", "sessions": [] },
+            { "id": "1", "label": "(1) Grupo 1", "activity": "Laboratorio", "sessions": [] },
+        ]))
+        .unwrap();
+        c
+    }
+
+    #[test]
+    fn choosing_by_activity_is_kept_per_course_and_after_a_refresh() {
+        let mut db = Db::in_memory().unwrap();
+        let courses = [
+            course_with_activities("A"),
+            course_with_activities("B"),
+            course("C"),
+        ];
+        db.upsert_courses(&courses).unwrap();
+        // "C" has no activities to choose, so asking for it has no effect.
+        db.set_by_activity("A", true).unwrap();
+        db.set_by_activity("C", true).unwrap();
+        db.upsert_courses(&courses).unwrap();
+
+        let lib = db.library().unwrap();
+        let modes: Vec<_> = lib.iter().map(|l| l.by_activity).collect();
+        assert_eq!(modes, [true, false, false]);
+        assert_eq!(lib[0].course.groups.len(), 1);
+        assert_eq!(lib[0].activities.len(), 2);
+    }
+
+    #[test]
+    fn a_database_from_v1_keeps_its_courses() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        let data = serde_json::to_string(&course_with_activities("A")).unwrap();
+        conn.execute(
+            "INSERT INTO courses (code, data, color, added_at, updated_at) VALUES ('A', ?1, '#000000', ?2, ?2)",
+            params![data, now()],
+        )
+        .unwrap();
+
+        let lib = Db::init(conn).unwrap().library().unwrap();
+        assert_eq!(lib.len(), 1);
+        assert_eq!(lib[0].color, "#000000");
+        assert!(!lib[0].by_activity);
     }
 
     #[test]
@@ -574,5 +778,130 @@ mod tests {
         db.save_schedule(&b).unwrap();
         db.reorder_schedules(&[b.id.clone(), a.id.clone()]).unwrap();
         assert_eq!(db.schedules().unwrap()[0].name, "b");
+    }
+
+    /// A database in its own temporary folder, removed at the end of the test.
+    struct TempDb(std::path::PathBuf);
+
+    impl TempDb {
+        fn new() -> TempDb {
+            let dir = std::env::temp_dir().join(format!("bc-core-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&dir).unwrap();
+            TempDb(dir)
+        }
+
+        fn path(&self) -> std::path::PathBuf {
+            self.0.join("test.db")
+        }
+
+        fn files(&self) -> Vec<std::path::PathBuf> {
+            std::fs::read_dir(&self.0)
+                .unwrap()
+                .map(|f| f.unwrap().path())
+                .collect()
+        }
+
+        /// Whether `text` can be read in any of the files, as someone opening them would.
+        fn contains(&self, text: &str) -> bool {
+            self.files().iter().any(|f| {
+                let bytes = std::fs::read(f).unwrap();
+                bytes.windows(text.len()).any(|w| w == text.as_bytes())
+            })
+        }
+    }
+
+    impl Drop for TempDb {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn history() -> AcademicHistory {
+        let sample = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/history_sample.txt"
+        );
+        crate::academic::parse(&std::fs::read_to_string(sample).unwrap()).unwrap()
+    }
+
+    /// Long enough to span several pages of the file.
+    fn history_text(mark: &str) -> String {
+        format!("{mark} ").repeat(2_000)
+    }
+
+    fn count_histories(db: &Db) -> i64 {
+        db.conn
+            .query_row("SELECT COUNT(*) FROM histories", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_new_history_replaces_the_previous_one() {
+        let dir = TempDb::new();
+        let mut db = Db::open(&dir.path()).unwrap();
+        db.save_history(&history_text("PRIMERA"), &history())
+            .unwrap();
+        let second = db
+            .save_history(&history_text("SEGUNDA"), &history())
+            .unwrap();
+        assert_eq!(count_histories(&db), 1);
+        assert_eq!(db.latest_history().unwrap().unwrap().id, second.id);
+        assert!(dir.contains("SEGUNDA"));
+        assert!(!dir.contains("PRIMERA"));
+    }
+
+    #[test]
+    fn opening_removes_the_histories_older_versions_accumulated() {
+        let dir = TempDb::new();
+        {
+            let db = Db::open(&dir.path()).unwrap();
+            let parsed = serde_json::to_string(&history()).unwrap();
+            for mark in ["PRIMERA", "SEGUNDA"] {
+                db.conn
+                    .execute(
+                        "INSERT INTO histories (raw, parsed, created_at) VALUES (?1, ?2, ?3)",
+                        params![history_text(mark), parsed, now()],
+                    )
+                    .unwrap();
+            }
+        }
+        assert!(dir.contains("PRIMERA"));
+        let db = Db::open(&dir.path()).unwrap();
+        assert_eq!(count_histories(&db), 1);
+        assert!(db.latest_history().unwrap().is_some());
+        assert!(dir.contains("SEGUNDA"));
+        assert!(!dir.contains("PRIMERA"));
+    }
+
+    #[test]
+    fn deleted_data_cannot_be_read_in_the_files() {
+        let clears: [fn(&Db) -> Result<()>; 2] = [Db::delete_histories, |db| db.reset(false)];
+        for clear in clears {
+            let dir = TempDb::new();
+            let mut db = Db::open(&dir.path()).unwrap();
+            db.save_history(&history_text("PRIVADA"), &history())
+                .unwrap();
+            assert!(dir.contains("PRIVADA"));
+            clear(&db).unwrap();
+            assert!(!dir.contains("PRIVADA"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_owner_can_read_the_database() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDb::new();
+        // Earlier versions left the files readable by everyone.
+        std::fs::write(dir.path(), "").unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
+        let db = Db::open(&dir.path()).unwrap();
+        db.set_setting("theme", &serde_json::json!("dark")).unwrap();
+        let files = dir.files();
+        assert!(files.len() > 1, "the -wal file should exist: {files:?}");
+        for f in files {
+            let mode = std::fs::metadata(&f).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{f:?}");
+        }
     }
 }

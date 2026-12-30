@@ -41,4 +41,4 @@ body:
     id: extra
     attributes:
       label: Capturas o registros
-      description: Capturas de pantalla o mensajes de error. No pegues tu historia académica ni datos personales.
+      description: Capturas de pantalla o mensajes de error. Si puedes, adjunta el archivo de Ajustes, «Exportar diagnóstico». No pegues tu historia académica ni datos personales.

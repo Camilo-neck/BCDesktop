@@ -480,7 +480,8 @@ impl SiaSession {
             if code.as_deref() == Some(course.code.as_str()) {
                 return Ok(html);
             }
-            log::debug!("row {row} opened {code:?} instead of {}", course.code);
+            // Rows that open another course are the first sign that the SIA changed its table.
+            log::info!("row {row} opened {code:?} instead of {}", course.code);
         }
         Err(Error::layout(format!(
             "no se pudo abrir {} en el SIA",

@@ -1,13 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Lock, Maximize2, Minus, Plus, Sparkle } from "lucide-react";
-import type { CurriculumGraph, GraphNode } from "@/lib/types";
+import { NODE_H, NODE_W, placeGraph, type PositionedNode } from "@/lib/curriculumLayout";
+import type { CurriculumGraph } from "@/lib/types";
 import { cn, TYPOLOGY } from "@/lib/utils";
 
-const NODE_W = 208;
-const NODE_H = 58;
-const GAP_X = 92;
-const GAP_Y = 18;
-const PAD = 40;
 /** Courses and arrows unrelated to the hovered or selected course fade to this, but stay readable. */
 const DIM_OPACITY = 0.3;
 /** Arrows when nothing is highlighted, so the cards stay in front. */
@@ -21,11 +17,6 @@ const TYPO_VAR: Record<string, string> = {
   grado: "--typ-grado",
   otra: "--outline",
 };
-
-interface Positioned extends GraphNode {
-  x: number;
-  y: number;
-}
 
 function closure(start: string, next: Map<string, string[]>) {
   const seen = new Set<string>();
@@ -54,43 +45,15 @@ export function GraphView({
   const [hover, setHover] = useState<string | null>(null);
   const drag = useRef<{ x: number; y: number; vx: number; vy: number; moved: boolean } | null>(null);
 
-  const { nodes, byCode, size, preds, succs } = useMemo(() => {
+  const { nodes, byCode, size, paths } = useMemo(() => placeGraph(graph), [graph]);
+  const { preds, succs } = useMemo(() => {
     const preds = new Map<string, string[]>();
     const succs = new Map<string, string[]>();
     for (const e of graph.edges) {
       preds.set(e.to, [...(preds.get(e.to) ?? []), e.from]);
       succs.set(e.from, [...(succs.get(e.from) ?? []), e.to]);
     }
-    // Courses without any prerequisite relation would make one endless column:
-    // pack them into a grid of their own on the left.
-    const isolated = graph.nodes.filter((n) => !preds.has(n.code) && !succs.has(n.code)).sort((a, b) => a.name.localeCompare(b.name));
-    const linked = graph.nodes.filter((n) => preds.has(n.code) || succs.has(n.code));
-    const layers = [...new Set(linked.map((n) => n.layer))].sort((a, b) => a - b);
-    const column = new Map(layers.map((l, i) => [l, i]));
-    const byColumn = new Map<number, GraphNode[]>();
-    for (const n of linked) byColumn.set(column.get(n.layer)!, [...(byColumn.get(column.get(n.layer)!) ?? []), n]);
-    for (const list of byColumn.values()) list.sort((a, b) => a.order - b.order);
-    const tallest = Math.max(1, ...[...byColumn.values()].map((l) => l.length));
-    const rowsPerIsoCol = Math.max(6, tallest);
-    const isoCols = Math.ceil(isolated.length / rowsPerIsoCol);
-    const shift = isoCols ? isoCols * (NODE_W + 24) + GAP_X : 0;
-
-    const positioned: Positioned[] = [];
-    isolated.forEach((n, i) =>
-      positioned.push({ ...n, x: PAD + Math.floor(i / rowsPerIsoCol) * (NODE_W + 24), y: PAD + (i % rowsPerIsoCol) * (NODE_H + GAP_Y) }),
-    );
-    for (const [col, list] of byColumn) {
-      const offset = ((tallest - list.length) * (NODE_H + GAP_Y)) / 2; // center short columns
-      list.forEach((n, i) => positioned.push({ ...n, x: PAD + shift + col * (NODE_W + GAP_X), y: PAD + offset + i * (NODE_H + GAP_Y) }));
-    }
-    const rows = Math.max(tallest, isolated.length ? Math.min(rowsPerIsoCol, isolated.length) : 0);
-    return {
-      nodes: positioned,
-      byCode: new Map(positioned.map((n) => [n.code, n])),
-      size: { w: PAD * 2 + shift + Math.max(1, layers.length) * (NODE_W + GAP_X) - GAP_X, h: PAD * 2 + rows * (NODE_H + GAP_Y) - GAP_Y },
-      preds,
-      succs,
-    };
+    return { preds, succs };
   }, [graph]);
 
   const active = hover ?? selected;
@@ -190,18 +153,8 @@ export function GraphView({
         </defs>
         <g>
           {graph.edges.map((e, i) => {
-            const a = byCode.get(e.from);
-            const b = byCode.get(e.to);
-            if (!a || !b) return null;
-            const x1 = a.x + NODE_W;
-            const y1 = a.y + NODE_H / 2;
-            const x2 = b.x - 2;
-            const y2 = b.y + NODE_H / 2;
-            const back = x2 <= x1;
-            const c = Math.max(40, Math.abs(x2 - x1) / 2);
-            const d = back
-              ? `M${a.x + NODE_W / 2} ${a.y + NODE_H} C ${a.x + NODE_W / 2} ${a.y + NODE_H + 60}, ${b.x + NODE_W / 2} ${b.y + NODE_H + 60}, ${b.x + NODE_W / 2} ${b.y + NODE_H}`
-              : `M${x1} ${y1} C ${x1 + c} ${y1}, ${x2 - c} ${y2}, ${x2} ${y2}`;
+            const d = paths[i];
+            if (!d) return null;
             const on = !!lit && lit.all.has(e.from) && lit.all.has(e.to) && (e.to === active || e.from === active || lit.up.has(e.to) || lit.down.has(e.from));
             const coreq = ["I", "E", "D"].includes(e.kind);
             return (
@@ -247,7 +200,7 @@ export function GraphView({
   );
 }
 
-function NodeCard({ n, dim, selected, onEnter, onLeave, onClick }: { n: Positioned; dim: boolean; selected: boolean; onEnter: () => void; onLeave: () => void; onClick: () => void }) {
+function NodeCard({ n, dim, selected, onEnter, onLeave, onClick }: { n: PositionedNode; dim: boolean; selected: boolean; onEnter: () => void; onLeave: () => void; onClick: () => void }) {
   const t = TYPOLOGY[n.typology];
   const color = `rgb(var(${TYPO_VAR[t.color]}))`;
   const external = n.status === "external";

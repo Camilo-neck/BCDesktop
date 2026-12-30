@@ -22,18 +22,20 @@ export interface GridEvent {
 
 export function eventsFrom(resolved: ResolvedSelection[], kind: "class" | "preview" = "class"): GridEvent[] {
   return resolved.flatMap((r) =>
-    r.group.sessions.map((s, i) => ({
-      key: `${kind}:${r.course.code}:${r.group.id}:${i}`,
-      day: s.day,
-      start: s.start,
-      end: s.end,
-      title: r.course.name,
-      subtitle: groupTag(r.group.id),
-      room: s.room,
-      color: r.color,
-      kind,
-      source: r,
-    })),
+    r.parts.flatMap((part) =>
+      part.sessions.map((s, i) => ({
+        key: `${kind}:${r.course.code}:${part.id}:${i}`,
+        day: s.day,
+        start: s.start,
+        end: s.end,
+        title: r.course.name,
+        subtitle: groupTag(part.id),
+        room: s.room,
+        color: r.color,
+        kind,
+        source: r,
+      })),
+    ),
   );
 }
 

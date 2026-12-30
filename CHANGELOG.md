@@ -4,11 +4,29 @@ Todos los cambios relevantes del proyecto. El formato sigue [Keep a Changelog](h
 
 ## [Sin publicar]
 
+### Agregado
+
+- «Exportar diagnóstico», en Ajustes, guarda un archivo con la versión, el estado de la app y los errores recientes, para adjuntarlo cuando reportes un problema. No incluye tu historia académica ni tus notas, y no se envía a ningún lado: tú decides a quién dárselo.
+- La app anota en un registro local los comandos que fallan, los errores de la interfaz y los cierres inesperados. Antes un fallo se mostraba un momento y no quedaba en ninguna parte.
+- En las asignaturas con varias actividades (taller, magistral, laboratorio) puedes activar «Elegir actividades por separado» para tomar cada una de un grupo distinto. Viene apagado, se recuerda para cada asignatura y avisa si falta elegir alguna actividad. No sabemos qué asignaturas permiten inscribir grupos distintos: confírmalo antes de inscribir. En las asignaturas que ya tenías guardadas, la opción aparece después de actualizarlas.
+
+### Cambiado
+
+- El mapa del plan de estudios se lee mejor: las flechas ya no pasan por encima de las tarjetas (las que saltan varias columnas pasan entre ellas) y se cruzan menos, y las asignaturas de otros planes aparecen junto a la que las pide en lugar de amontonarse en la primera columna.
+- El generador ya no repite el mismo horario con grupos distintos: cada opción es una semana diferente e indica qué otros grupos se dictan a las mismas horas. También es más rápido cuando las asignaturas tienen muchos grupos.
+
 ### Corregido
 
 - Las asignaturas que el SIA divide en actividades (taller, magistral, laboratorio), como las Físicas, muestran cada grupo una sola vez y con todas sus clases. Antes, cada actividad aparecía como un grupo distinto y el horario, el generador y las exportaciones solo incluían una parte. Se corrige también en las asignaturas que ya tienes guardadas: revisa tus horarios, porque pueden aparecer choques que antes no se veían, y vuelve a exportarlos si los tienes en un calendario.
 - Una clase que el SIA publica en dos periodos del semestre ya no aparece dos veces en el mismo horario, ni se duplica al exportar. Si cambia de salón a mitad de semestre, se muestran los dos.
 - «Deshacer», en el aviso que aparece al aplicar una opción del generador, conserva los bloques personales y el nombre del horario que cambiaste después, y «Rehacer» vuelve a aplicar la opción.
+- El filtro de grupos de una asignatura encuentra los grupos por el nombre con que aparecen en la lista, como «G1».
+
+### Seguridad
+
+- La app guarda solo la última historia académica que cargaste; antes conservaba todas. Las anteriores se borran al abrir esta versión.
+- Al reemplazar o borrar tu historia, o al borrar tus datos, la información ya no queda legible en los archivos de la app.
+- En Linux y macOS, otras cuentas del mismo computador ya no pueden leer la base de datos de la app.
 
 ## [0.2.1] - 2026-10-16
 

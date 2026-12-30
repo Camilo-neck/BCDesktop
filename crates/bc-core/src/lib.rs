@@ -9,9 +9,11 @@
 //! * [`curriculum`] — prerequisite graph of a study plan.
 //! * [`integrations`] — LosEstudiantes, BetterCampus stats API, iCalendar and Google Calendar.
 //! * [`storage`] — local SQLite persistence.
+//! * [`diagnostics`] — what the app records about its own failures.
 
 pub mod academic;
 pub mod curriculum;
+pub mod diagnostics;
 pub mod error;
 pub mod integrations;
 pub mod model;

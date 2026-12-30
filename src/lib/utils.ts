@@ -1,5 +1,6 @@
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
+import { sourceGroups } from "./activities";
 import type { Course, Day, Group, Session, Typology } from "./types";
 
 export function cn(...inputs: ClassValue[]) {
@@ -107,5 +108,8 @@ export function normalizeText(s: string) {
     .toLowerCase();
 }
 
-/** "G3" for numbered groups, the raw id for named ones ("SUMA-01"). */
-export const groupTag = (id: string) => (/^\d+$/.test(id) ? `G${id}` : id);
+/** "G3" for numbered groups, the raw id for named ones ("SUMA-01"), "G1 + G5" for activities of several. */
+export const groupTag = (id: string) =>
+  sourceGroups(id)
+    .map((g) => (/^\d+$/.test(g) ? `G${g}` : g))
+    .join(" + ");

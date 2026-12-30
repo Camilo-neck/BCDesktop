@@ -24,6 +24,8 @@ export interface Session {
 export interface Group {
   id: string;
   label: string;
+  /** Activity its classes belong to ("Taller"), or empty when they span several or it is unknown. */
+  activity: string;
   professors: string[];
   faculty: string;
   sessions: Session[];
@@ -66,6 +68,10 @@ export interface LibraryCourse {
   course: Course;
   color: string;
   addedAt: string;
+  /** The same groups, one entry per activity, when the activities can be chosen apart. */
+  activities: Group[];
+  /** The student chooses activity by activity instead of whole groups. */
+  byActivity: boolean;
 }
 
 export interface Selection {
@@ -144,6 +150,8 @@ export interface Metrics {
 export interface GeneratedSchedule {
   selections: Selection[];
   omitted: string[];
+  /** Other groups that meet at exactly the same times as a chosen one, best first. */
+  alternatives: Selection[];
   score: number;
   metrics: Metrics;
 }
@@ -244,7 +252,9 @@ export interface GraphNode {
   credits: number;
   typology: Typology;
   status: NodeStatus;
+  /** Column, from the left. */
   layer: number;
+  /** Slot in the column, from the top. Long arrows take slots too (see `GraphEdge.route`). */
   order: number;
   conditions: Condition[];
   unlocks: string[];
@@ -256,6 +266,8 @@ export interface GraphEdge {
   kind: string;
   condition: number;
   all: boolean;
+  /** Slot the arrow takes in each column strictly between its two courses. Empty for neighbours. */
+  route: number[];
 }
 
 export interface CurriculumGraph {
@@ -312,3 +324,5 @@ export interface CoreError {
   kind: string;
   message: string;
 }
+
+export type ClientLogLevel = "info" | "warn" | "error";
