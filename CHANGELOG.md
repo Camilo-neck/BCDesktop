@@ -21,6 +21,7 @@ Todos los cambios relevantes del proyecto. El formato sigue [Keep a Changelog](h
 - Una clase que el SIA publica en dos periodos del semestre ya no aparece dos veces en el mismo horario, ni se duplica al exportar. Si cambia de salón a mitad de semestre, se muestran los dos.
 - «Deshacer», en el aviso que aparece al aplicar una opción del generador, conserva los bloques personales y el nombre del horario que cambiaste después, y «Rehacer» vuelve a aplicar la opción.
 - El filtro de grupos de una asignatura encuentra los grupos por el nombre con que aparecen en la lista, como «G1».
+- El generador dice cuándo el «Máximo de créditos» deja por fuera una asignatura: la muestra con su motivo, por ejemplo «Supera el máximo de créditos (4 de 3)». Antes solo decía que no había combinaciones posibles. También avisa cuando las asignaturas fijadas superan el máximo entre todas.
 
 ### Seguridad
 

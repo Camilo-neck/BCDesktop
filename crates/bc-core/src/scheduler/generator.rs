@@ -74,7 +74,7 @@ pub struct Unschedulable {
 #[serde(rename_all = "camelCase")]
 pub struct GenerateResult {
     pub schedules: Vec<GeneratedSchedule>,
-    /// Courses with no group left after applying the constraints.
+    /// Courses that can be in no schedule, each with the reason shown to the student.
     pub unschedulable: Vec<Unschedulable>,
     /// True when every schedulable course is in every result.
     pub complete: bool,
@@ -160,6 +160,40 @@ fn empty_reason(course: &Course, locked: Option<&Selection>, mut filters: Vec<&s
     format!("Ningún grupo cumple los filtros ({})", filters.join(", "))
 }
 
+/// The most credits a schedule may hold. The interface sends 0 for "no cap".
+fn credit_cap(c: &Constraints) -> u32 {
+    c.max_credits.filter(|m| *m > 0).unwrap_or(u32::MAX)
+}
+
+/// The locked courses accepted so far. The search never leaves a locked course out, so a later
+/// lock that can't go next to these would leave no schedule at all: it is reported instead.
+#[derive(Default)]
+struct KeptLocks<'a> {
+    /// The week of each kept group, with its course name.
+    weeks: Vec<(WeekMask, &'a str)>,
+    credits: u32,
+}
+
+impl<'a> KeptLocks<'a> {
+    /// Why a locked group with this week and credits can't join the kept ones, for the student.
+    fn conflict_with(&self, week: &WeekMask, credits: u32, cap: u32) -> Option<String> {
+        if let Some((_, name)) = self.weeks.iter().find(|(kept, _)| kept.intersects(week)) {
+            return Some(format!("Choca con el grupo fijado de {name}"));
+        }
+        let total = self.credits + credits;
+        (total > cap).then(|| {
+            format!(
+                "Con las demás materias fijadas supera el máximo de créditos ({total} de {cap})"
+            )
+        })
+    }
+
+    fn keep(&mut self, week: WeekMask, name: &'a str, credits: u32) {
+        self.weeks.push((week, name));
+        self.credits += credits;
+    }
+}
+
 /// Keep one candidate per distinct week. Groups with the same week only differ in spots and
 /// favorites, whose cost adds to the score on its own, so the cheapest one is in every best
 /// schedule the others could be in; searching them all would fill the results with copies.
@@ -182,8 +216,12 @@ fn merge_equal_weeks(mut candidates: Vec<Candidate>, prefs: &Preferences) -> Vec
     merged
 }
 
+/// Turn each course into the weeks it can take. A course that can be in no schedule (no group
+/// left, more credits than the cap, or a lock that can't go next to the earlier ones) is set
+/// apart with its reason, so the search only sees courses it can place.
 fn build_slots(req: &GenerateRequest) -> (Vec<Slot>, Vec<Unschedulable>) {
     let c = &req.constraints;
+    let cap = credit_cap(c);
     let forbidden = forbidden_mask(c);
     let off_hours = preferred_window(req.preferences.time_of_day)
         .map_or(WeekMask::EMPTY, |(from, to)| {
@@ -194,8 +232,7 @@ fn build_slots(req: &GenerateRequest) -> (Vec<Slot>, Vec<Unschedulable>) {
     let mut slots = Vec::new();
     let mut unschedulable = Vec::new();
     let mut seen = HashSet::new();
-    // Weeks of the locked groups kept so far, with their course name, to report locks that collide.
-    let mut locked_masks: Vec<(WeekMask, &str)> = Vec::new();
+    let mut kept_locks = KeptLocks::default();
 
     for course in &req.courses {
         if !seen.insert(course.code.as_str()) {
@@ -248,13 +285,15 @@ fn build_slots(req: &GenerateRequest) -> (Vec<Slot>, Vec<Unschedulable>) {
             })
             .collect();
 
-        let clash = locked
-            .and(candidates.first())
-            .and_then(|cand| locked_masks.iter().find(|(m, _)| m.intersects(&cand.mask)));
+        let credits = course.credits as u32;
+        // A lock leaves exactly one candidate: the locked group.
+        let locked_week = locked.and(candidates.first()).map(|cand| cand.mask);
         let reason = if candidates.is_empty() {
             Some(empty_reason(course, locked, reasons))
+        } else if credits > cap {
+            Some(format!("Supera el máximo de créditos ({credits} de {cap})"))
         } else {
-            clash.map(|(_, name)| format!("Choca con el grupo fijado de {name}"))
+            locked_week.and_then(|week| kept_locks.conflict_with(&week, credits, cap))
         };
         if let Some(reason) = reason {
             unschedulable.push(Unschedulable {
@@ -264,12 +303,12 @@ fn build_slots(req: &GenerateRequest) -> (Vec<Slot>, Vec<Unschedulable>) {
             });
             continue;
         }
-        if locked.is_some() {
-            locked_masks.push((candidates[0].mask, course.name.as_str()));
+        if let Some(week) = locked_week {
+            kept_locks.keep(week, course.name.as_str(), credits);
         }
         slots.push(Slot {
             code: course.code.clone(),
-            credits: course.credits as u32,
+            credits,
             candidates: merge_equal_weeks(candidates, &req.preferences),
             locked: locked.is_some(),
         });
@@ -586,11 +625,7 @@ impl Search<'_> {
             prefs,
             remaining: Remaining::new(slots, allow_skip),
             prunable: prefs.gaps >= 0.0 && prefs.days >= 0.0 && prefs.spots >= 0.0,
-            max_credits: req
-                .constraints
-                .max_credits
-                .filter(|m| *m > 0)
-                .unwrap_or(u32::MAX),
+            max_credits: credit_cap(&req.constraints),
             limit: req.limit.clamp(1, 500),
             allow_skip,
             best_count: if allow_skip { 1 } else { slots.len() },
@@ -901,6 +936,100 @@ mod tests {
             out.unschedulable[0].reason,
             "El grupo 99 que fijaste ya no se ofrece"
         );
+    }
+
+    fn reasons(out: &GenerateResult) -> Vec<(&str, &str)> {
+        out.unschedulable
+            .iter()
+            .map(|u| (u.code.as_str(), u.reason.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn a_locked_course_over_the_credit_cap_says_why() {
+        let mut r = req(vec![course(
+            "A",
+            4,
+            vec![group("1", &[(Day::Mon, 7, 9)], None)],
+        )]);
+        r.constraints.locked = vec![lock("A", "1")];
+        r.constraints.max_credits = Some(3);
+        let out = generate(&r);
+        assert!(out.schedules.is_empty());
+        assert_eq!(
+            reasons(&out),
+            vec![("A", "Supera el máximo de créditos (4 de 3)")]
+        );
+    }
+
+    #[test]
+    fn courses_that_never_fit_under_the_credit_cap_say_why() {
+        let mut r = req(vec![
+            course("A", 4, vec![group("1", &[(Day::Mon, 7, 9)], None)]),
+            course("B", 3, vec![group("1", &[(Day::Tue, 7, 9)], None)]),
+        ]);
+        r.constraints.max_credits = Some(2);
+        let out = generate(&r);
+        assert!(out.schedules.is_empty());
+        assert_eq!(
+            reasons(&out),
+            vec![
+                ("A", "Supera el máximo de créditos (4 de 2)"),
+                ("B", "Supera el máximo de créditos (3 de 2)"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_course_over_the_credit_cap_does_not_hide_the_ones_that_fit() {
+        let mut r = req(vec![
+            course("A", 4, vec![group("1", &[(Day::Mon, 7, 9)], None)]),
+            course("B", 3, vec![group("1", &[(Day::Tue, 7, 9)], None)]),
+        ]);
+        r.constraints.max_credits = Some(3);
+        let out = generate(&r);
+        assert_eq!(
+            reasons(&out),
+            vec![("A", "Supera el máximo de créditos (4 de 3)")]
+        );
+        assert!(out.complete);
+        assert_eq!(out.schedules.len(), 1);
+        assert_eq!(out.schedules[0].selections, vec![lock("B", "1")]);
+        assert!(out.schedules[0].omitted.is_empty());
+    }
+
+    #[test]
+    fn locked_courses_that_exceed_the_credit_cap_together_are_reported() {
+        let mut r = req(vec![
+            course("A", 3, vec![group("1", &[(Day::Mon, 7, 9)], None)]),
+            course("B", 4, vec![group("1", &[(Day::Tue, 7, 9)], None)]),
+        ]);
+        r.constraints.locked = vec![lock("A", "1"), lock("B", "1")];
+        r.constraints.max_credits = Some(5);
+        let out = generate(&r);
+        assert_eq!(
+            reasons(&out),
+            vec![(
+                "B",
+                "Con las demás materias fijadas supera el máximo de créditos (7 de 5)"
+            )]
+        );
+        assert!(out.complete);
+        assert_eq!(out.schedules[0].selections, vec![lock("A", "1")]);
+    }
+
+    #[test]
+    fn a_credit_cap_of_zero_means_no_cap() {
+        let mut r = req(vec![
+            course("A", 4, vec![group("1", &[(Day::Mon, 7, 9)], None)]),
+            course("B", 3, vec![group("1", &[(Day::Tue, 7, 9)], None)]),
+        ]);
+        r.constraints.locked = vec![lock("A", "1")];
+        r.constraints.max_credits = Some(0);
+        let out = generate(&r);
+        assert!(out.unschedulable.is_empty());
+        assert!(out.complete);
+        assert_eq!(out.schedules[0].selections.len(), 2);
     }
 
     #[test]
